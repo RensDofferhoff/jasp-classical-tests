@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "jasp-classical-tests"
+version = "0.1.0"
+description = "Classical Tests module for NEO JASP (Means, Proportions, Poisson Rates, Variances, and Correlations)."
+requires-python = ">=3.12"
+dependencies = [
+    "altair>=5.4",
+    "jasp-graphs",
+    "jasp-sdk",
+    "numpy>=2.0",
+    "polars>=1.15",
+    "scipy>=1.14",
+]
+
+[project.entry-points."jasp.modules"]
+jasp_classical_tests = "jasp_classical_tests:MODULE"
+
+[project.urls]
+Repository = "https://github.com/RensDofferhoff/jasp-classical-tests"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jasp_classical_tests"]

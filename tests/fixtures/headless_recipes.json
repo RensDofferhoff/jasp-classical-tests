@@ -1,0 +1,82 @@
+{
+  "default_dataset": "debug.csv",
+  "analyses": {
+    "oneSampleTests": {
+      "options": {
+        "dependent": ["contNormal", "contGamma"]
+      }
+    },
+    "independentSamplesTests": {
+      "options": {
+        "dependent": ["contNormal", "contGamma"],
+        "group": "contBinom"
+      }
+    },
+    "pairedSamplesTests": {
+      "options": {
+        "pairs": [["contNormal", "contGamma"]]
+      }
+    },
+    "singleProportion": {
+      "options": {
+        "variables": ["contBinom", "facGender"]
+      }
+    },
+    "twoProportions": {
+      "dataset": "two_proportions.csv",
+      "options": {
+        "factor": "group",
+        "successes": "successes",
+        "sampleSize": "total"
+      }
+    },
+    "multipleProportions": {
+      "dataset": "proportions.csv",
+      "options": {
+        "factor": "group",
+        "successes": "successes",
+        "sampleSize": "total"
+      }
+    },
+    "oneSamplePoissonRate": {
+      "options": {
+        "count": "V1"
+      }
+    },
+    "twoSamplePoissonRate": {
+      "options": {
+        "count": "V1",
+        "group": "facGender"
+      }
+    },
+    "singleVariance": {
+      "options": {
+        "dependent": ["contNormal", "contGamma"]
+      }
+    },
+    "multipleVariances": {
+      "options": {
+        "dependent": ["contNormal", "contGamma"],
+        "factor": "contBinom"
+      }
+    },
+    "oneCorrelation": {
+      "options": {
+        "firstVariable": "contNormal",
+        "secondVariable": "contGamma"
+      }
+    },
+    "twoCorrelations": {
+      "options": {
+        "independentVariable1": "contNormal",
+        "independentVariable2": "contGamma",
+        "groupingVariable": "facGender"
+      }
+    },
+    "multipleCorrelations": {
+      "options": {
+        "variables": ["contNormal", "contGamma", "contcor1"]
+      }
+    }
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "manifest_version": 1,
+  "name": "jaspClassicalTestsNeo",
+  "title": "Classical Tests (NEO)",
+  "version": "0.1.0",
+  "runtime": "python",
+  "package": "jasp_classical_tests",
+  "protocol_version": 1,
+  "ui_api": 1,
+  "author": "JASP Team",
+  "maintainer": "JASP Team <info@jasp-stats.org>",
+  "website": "jasp-stats.org",
+  "license": "GPL (>= 2)",
+  "description": "Classical hypothesis tests for means, proportions, Poisson rates, variances, and correlations powered by NEO Python SDK and jasp-graphs.",
+  "analyses": [
+    "oneSampleTests",
+    "independentSamplesTests",
+    "pairedSamplesTests",
+    "singleProportion",
+    "twoProportions",
+    "multipleProportions",
+    "oneSamplePoissonRate",
+    "twoSamplePoissonRate",
+    "singleVariance",
+    "multipleVariances",
+    "oneCorrelation",
+    "twoCorrelations",
+    "multipleCorrelations"
+  ]
+}

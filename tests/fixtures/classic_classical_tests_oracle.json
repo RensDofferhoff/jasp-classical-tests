@@ -1,0 +1,726 @@
+{
+  "oneSampleTests": {
+    "debug_contNormal_mu0_student_wilcoxon_z": {
+      "student": {
+        "var": "contNormal",
+        "test": "Student",
+        "stat": -1.783315954184,
+        "df": 99.0,
+        "p": 0.077599387144,
+        "location": -0.18874858754,
+        "ci_lo": -0.398760810055,
+        "ci_hi": 0.021263634975,
+        "effect_size": -0.178331595418
+      },
+      "wilcoxon": {
+        "test": "Wilcoxon",
+        "stat": 1789.0,
+        "p": 0.0114424559827519,
+        "location": -0.225731139327267,
+        "ci_lo": -0.434615301776146,
+        "ci_hi": -0.053606980709862
+      },
+      "z_test": {
+        "test": "Z",
+        "stat": -1.8874858754,
+        "p": 0.059095004366,
+        "location": -0.18874858754
+      }
+    }
+  },
+  "independentSamplesTests": {
+    "debug_contNormal_facGender": {
+      "welch": {
+        "var": "contNormal",
+        "test": "Welch",
+        "stat": -2.241511877076,
+        "df": 94.253174069463,
+        "p": 0.027339402932,
+        "mean_diff": -0.465129685,
+        "ci_lo": -0.877125518297,
+        "ci_hi": -0.053133851703
+      },
+      "student": {
+        "var": "contNormal",
+        "test": "Student",
+        "stat": -2.241511877076,
+        "df": 98.0,
+        "p": 0.027248652638,
+        "mean_diff": -0.465129685,
+        "ci_lo": -0.876920820906,
+        "ci_hi": -0.053338549094
+      },
+      "mannWhitney": {
+        "test": "Mann-Whitney",
+        "stat": 964.0,
+        "p": 0.049046689452,
+        "mean_diff": -0.427308158561,
+        "ci_lo": -0.834645779212,
+        "ci_hi": -0.003876444105,
+        "effect_size": -0.2288
+      }
+    }
+  },
+  "pairedSamplesTests": {
+    "debug_contcor1_contcor2": {
+      "student": {
+        "v1": "contcor1",
+        "v2": "contcor2",
+        "test": "Student",
+        "stat": -0.205289469479,
+        "df": 99.0,
+        "p": 0.837767488339,
+        "location": -0.01713939797,
+        "se_diff": 0.083488929137,
+        "ci_lo": -0.182799546434,
+        "ci_hi": 0.148520750494
+      },
+      "wilcoxon": {
+        "test": "Wilcoxon",
+        "stat": 2399.0,
+        "p": 0.66609775180428,
+        "location": -0.0362400863482842,
+        "ci_lo": -0.199938730220583,
+        "ci_hi": 0.133878717119936
+      }
+    }
+  },
+  "singleProportion": {
+    "debug_contBinom": [
+      {
+        "variable": "contBinom",
+        "level": "0",
+        "counts": 58,
+        "total": 100,
+        "proportion": 0.58,
+        "p": 0.133210619207,
+        "lower_ci": 0.477119195724,
+        "upper_ci": 0.678014460645
+      },
+      {
+        "variable": "contBinom",
+        "level": "1",
+        "counts": 42,
+        "total": 100,
+        "proportion": 0.42,
+        "p": 0.133210619207,
+        "lower_ci": 0.321985539355,
+        "upper_ci": 0.522880804276
+      }
+    ],
+    "counts_success_failure": [
+      {
+        "variable": "outcome",
+        "level": "failure",
+        "counts": 30,
+        "total": 50,
+        "proportion": 0.6,
+        "p": 0.202638751065,
+        "lower_ci": 0.451794028479,
+        "upper_ci": 0.735921604905
+      },
+      {
+        "variable": "outcome",
+        "level": "success",
+        "counts": 20,
+        "total": 50,
+        "proportion": 0.4,
+        "p": 0.202638751065,
+        "lower_ci": 0.264078395095,
+        "upper_ci": 0.548205971521
+      }
+    ]
+  },
+  "twoProportions": {
+    "debug_facGender_contBinom": {
+      "main": [
+        {
+          "test": "χ²",
+          "statistic": 1.477833,
+          "df": 1,
+          "p": 0.224114,
+          "vovkSellke": 1.097542
+        }
+      ],
+      "effectSize": [
+        {
+          "measure": "Difference (p₁ − p₂)",
+          "estimate": 0.12,
+          "lower": -0.0720364670542123,
+          "upper": 0.312036467054212
+        },
+        {
+          "measure": "Relative risk",
+          "estimate": 1.33333333333333,
+          "lower": 0.834298370691703,
+          "upper": 2.13086569533134
+        },
+        {
+          "measure": "Odds ratio",
+          "estimate": 1.64102564102564,
+          "lower": 0.736775976647093,
+          "upper": 3.65506645148599
+        }
+      ],
+      "descriptives_counts": [
+        {"level": "f", "observed": 24, "size": 50},
+        {"level": "m", "observed": 18, "size": 50}
+      ],
+      "descriptives_proportions": [
+        {
+          "level": "f",
+          "observed": 0.48,
+          "size": 50,
+          "lowerCI": 0.336605091603459,
+          "upperCI": 0.625848054920906
+        },
+        {
+          "level": "m",
+          "observed": 0.36,
+          "size": 50,
+          "lowerCI": 0.229157066820588,
+          "upperCI": 0.508068647714399
+        }
+      ],
+      "fisher": {
+        "main": [
+          {"test": "χ²", "statistic": 1.477833, "df": 1, "p": 0.224114},
+          {"test": "Fisher's exact", "p": 0.3110567}
+        ],
+        "fisher_or": {
+          "measure": "Odds ratio (Fisher's exact)",
+          "estimate": 1.632796,
+          "lower": 0.6843958,
+          "upper": 3.95343
+        }
+      },
+      "greater": {
+        "main": [
+          {
+            "test": "χ²",
+            "statistic": 1.477833,
+            "df": 1,
+            "p": 0.112057,
+            "vovkSellke": 1.49993
+          }
+        ]
+      }
+    },
+    "aggregated": {
+      "main": [
+        {"test": "χ²", "statistic": 9.090909091, "df": 1, "p": 0.002568832}
+      ],
+      "effectSize": [
+        {
+          "measure": "Difference (p₁ − p₂)",
+          "estimate": -0.3,
+          "lower": -0.485938509691368,
+          "upper": -0.114061490308631
+        },
+        {
+          "measure": "Odds ratio",
+          "estimate": 0.285714285714286,
+          "lower": 0.124805479367825,
+          "upper": 0.654079079498087
+        }
+      ]
+    }
+  },
+  "multipleProportions": {
+    "debug_facGender_contBinom": {
+      "main": [
+        {
+          "chisq": 1.47783251231527,
+          "df": 1,
+          "p": 0.224114004826017,
+          "vovkSellke": 1.09754186429953
+        }
+      ],
+      "descriptives_counts": [
+        {"level": "f", "observed": 24, "size": 50},
+        {"level": "m", "observed": 18, "size": 50}
+      ],
+      "descriptives_proportions": [
+        {
+          "level": "f",
+          "observed": 0.48,
+          "size": 50,
+          "lowerCI": 0.336605091603459,
+          "upperCI": 0.625848054920906
+        },
+        {
+          "level": "m",
+          "observed": 0.36,
+          "size": 50,
+          "lowerCI": 0.229157066820588,
+          "upperCI": 0.508068647714399
+        }
+      ]
+    },
+    "aggregated": {
+      "main": [
+        {
+          "chisq": 16.6666666666667,
+          "df": 2,
+          "p": 0.000240369495083197
+        }
+      ],
+      "descriptives_proportions": [
+        {
+          "level": "A",
+          "observed": 0.4,
+          "size": 50,
+          "lowerCI": 0.264078395094537,
+          "upperCI": 0.54820597152082
+        },
+        {
+          "level": "B",
+          "observed": 0.6,
+          "size": 50,
+          "lowerCI": 0.45179402847918,
+          "upperCI": 0.735921604905463
+        },
+        {
+          "level": "C",
+          "observed": 0.8,
+          "size": 50,
+          "lowerCI": 0.662816891616512,
+          "upperCI": 0.899697762527429
+        }
+      ]
+    }
+  },
+  "oneSamplePoissonRate": {
+    "summarized_twoSided": [
+      {
+        "method": "Exact",
+        "events": 12,
+        "time": 10.0,
+        "rate": 1.2,
+        "pValue": 0.5234445,
+        "ciLower": 0.6200575,
+        "ciUpper": 2.096159
+      },
+      {
+        "method": "Normal approx.",
+        "events": 12,
+        "time": 10.0,
+        "rate": 1.2,
+        "statistic": 0.6324555,
+        "pValue": 0.5270893,
+        "ciLower": 0.5210486,
+        "ciUpper": 1.878951
+      }
+    ],
+    "summarized_greater": [
+      {
+        "method": "Exact",
+        "events": 12,
+        "time": 10.0,
+        "rate": 1.2,
+        "pValue": 0.3032239
+      }
+    ],
+    "raw_aggregated": [
+      {
+        "method": "Exact",
+        "events": 12,
+        "time": 6.0,
+        "rate": 2.0,
+        "pValue": 0.3126821,
+        "ciLower": 1.033429,
+        "ciUpper": 3.493598
+      }
+    ]
+  },
+  "twoSamplePoissonRate": {
+    "summarized_difference": {
+      "main": [
+        {
+          "method": "Exact",
+          "rate1": 1.5,
+          "rate2": 0.8,
+          "effect": 0.7,
+          "pValue": 0.2100396,
+          "ciLower": -0.3192548,
+          "ciUpper": 1.774893
+        },
+        {
+          "method": "Normal approximation",
+          "rate1": 1.5,
+          "rate2": 0.8,
+          "effect": 0.7,
+          "statistic": 1.459601,
+          "pValue": 0.1443998,
+          "ciLower": -0.3192548,
+          "ciUpper": 1.774893
+        }
+      ],
+      "descriptives": [
+        {
+          "groupName": "Group 1",
+          "events": 15,
+          "time": 10.0,
+          "rate": 1.5,
+          "ciLower": 0.8395386,
+          "ciUpper": 2.474022
+        },
+        {
+          "groupName": "Group 2",
+          "events": 8,
+          "time": 10.0,
+          "rate": 0.8,
+          "ciLower": 0.3453832,
+          "ciUpper": 1.576319
+        }
+      ]
+    },
+    "summarized_ratio_exact": [
+      {
+        "method": "Exact",
+        "rate1": 1.5,
+        "rate2": 0.8,
+        "effect": 1.875,
+        "pValue": 0.2100396,
+        "ciLower": 0.7462489,
+        "ciUpper": 5.106363
+      },
+      {
+        "method": "Normal approximation",
+        "rate1": 1.5,
+        "rate2": 0.8,
+        "effect": 1.875,
+        "statistic": 1.459601,
+        "pValue": 0.1443998,
+        "ciLower": 0.7462489,
+        "ciUpper": 5.106363
+      }
+    ],
+    "summarized_ratio_wald": [
+      {
+        "method": "Normal approximation",
+        "rate1": 1.5,
+        "rate2": 0.8,
+        "effect": 1.875,
+        "statistic": 1.459601,
+        "pValue": 0.1443998,
+        "ciLower": 0.7949638,
+        "ciUpper": 4.422371
+      }
+    ],
+    "raw_ratio_no_interval": [
+      {
+        "method": "Exact",
+        "rate1": 2.0,
+        "rate2": 1.0,
+        "effect": 2.0,
+        "pValue": 0.3017578,
+        "ciLower": 0.6228596,
+        "ciUpper": 7.457296
+      }
+    ]
+  },
+  "singleVariance": {
+    "debug_twoSided_chiSquare": {
+      "main": [
+        {
+          "varName": "contNormal",
+          "sdEst": 1.05841360919316,
+          "varEst": 1.1202393681253,
+          "chiSquare": 110.903697444404,
+          "df": 99,
+          "pValue": 0.340830736665525,
+          "ciLower": 0.863588070980427,
+          "ciUpper": 1.51175115136297
+        }
+      ],
+      "normality": [
+        {
+          "varName": "contNormal",
+          "W": 0.961235439093636,
+          "pValue": 0.00493016271041485
+        }
+      ]
+    },
+    "debug_greater_bonett": [
+      {
+        "varName": "contNormal",
+        "varEst": 1.1202393681253,
+        "chiSquare": 110.903697444404,
+        "df": 99,
+        "pValue": 0.194565918369151,
+        "ciLower": 0.826225423524836
+      }
+    ],
+    "debug_less_bonett": [
+      {
+        "varName": "contNormal",
+        "varEst": 1.1202393681253,
+        "chiSquare": 110.903697444404,
+        "df": 99,
+        "pValue": 0.805434081630849,
+        "ciLower": 0.0,
+        "ciUpper": 1.57010584089427
+      }
+    ],
+    "summarized_v42_n30": [
+      {
+        "sdEst": 2.04939015319192,
+        "varEst": 4.2,
+        "chiSquare": 121.8,
+        "df": 29,
+        "pValue": 2.53322734049164e-13,
+        "ciLower": 2.66390881072003,
+        "ciUpper": 7.59016986477236
+      }
+    ]
+  },
+  "multipleVariances": {
+    "levene_facFive": [
+      {
+        "var": "contNormal",
+        "test": "Levene's",
+        "stat": 0.631903918697074,
+        "df1": 4,
+        "df2": 95,
+        "p": 0.640943834680485
+      }
+    ],
+    "all_four_facGender": {
+      "main": [
+        {
+          "var": "contNormal",
+          "test": "F",
+          "stat": 0.667526834828481,
+          "df1": 49,
+          "df2": 49,
+          "p": 0.160707967049673
+        },
+        {
+          "var": "contNormal",
+          "test": "Levene's",
+          "stat": 3.13016285056192,
+          "df1": 1,
+          "df2": 98,
+          "p": 0.079966912210959
+        },
+        {
+          "var": "contNormal",
+          "test": "Bartlett's",
+          "stat": 1.9675835802309,
+          "df1": 1,
+          "p": 0.160704585047825
+        },
+        {
+          "var": "contNormal",
+          "test": "Bonett's",
+          "stat": 1.08149972498498,
+          "df1": 1,
+          "p": 0.298362318498498
+        }
+      ],
+      "descriptives_chiSquare": [
+        {
+          "var": "contNormal",
+          "group": "f",
+          "n": 50,
+          "mean": -0.42131343004,
+          "sd": 0.928359025641992,
+          "varEst": 0.861850480490949,
+          "lower": 0.601384535211166,
+          "upper": 1.33832309757562
+        },
+        {
+          "var": "contNormal",
+          "group": "m",
+          "n": 50,
+          "mean": 0.04381625496,
+          "sd": 1.13627015420614,
+          "varEst": 1.29110986333965,
+          "lower": 0.900914395996814,
+          "upper": 2.00489782245158
+        }
+      ],
+      "descriptives_bonett": [
+        {
+          "var": "contNormal",
+          "group": "f",
+          "n": 50,
+          "mean": -0.42131343004,
+          "sd": 0.928359025641992,
+          "varEst": 0.861850480490949,
+          "lower": 0.467138899097588,
+          "upper": 1.72246808315135
+        },
+        {
+          "var": "contNormal",
+          "group": "m",
+          "n": 50,
+          "mean": 0.04381625496,
+          "sd": 1.13627015420614,
+          "varEst": 1.29110986333965,
+          "lower": 0.828393459508167,
+          "upper": 2.17983236525143
+        }
+      ],
+      "varianceRatio": [
+        {
+          "var": "contNormal",
+          "ratio": 0.667526834828481,
+          "lower": 0.378805571298527,
+          "upper": 1.17630813530187
+        }
+      ]
+    },
+    "normality_facFive": [
+      {"varName": "contNormal", "group": "1", "W": 0.915696014062066, "pValue": 0.0819021844894408},
+      {"varName": "contNormal", "group": "2", "W": 0.956031076407404, "pValue": 0.467911256938122},
+      {"varName": "contNormal", "group": "3", "W": 0.959450290686738, "pValue": 0.532926410776702},
+      {"varName": "contNormal", "group": "4", "W": 0.949461949369392, "pValue": 0.358996514131298},
+      {"varName": "contNormal", "group": "5", "W": 0.911517098559219, "pValue": 0.0681263561514011}
+    ],
+    "summarized_twoGroups": {
+      "main": [
+        {"test": "F", "stat": 0.688524590163935, "df1": 29, "df2": 27, "p": 0.326156139712839},
+        {"test": "Bartlett's", "stat": 0.955326830923282, "df1": 1, "p": 0.328367094533456}
+      ],
+      "descriptives": [
+        {
+          "group": "A",
+          "n": 30,
+          "sd": 2.04939015319192,
+          "varEst": 4.2,
+          "lower": 2.66390881072003,
+          "upper": 7.59016986477236
+        },
+        {
+          "group": "B",
+          "n": 28,
+          "sd": 2.46981780704569,
+          "varEst": 6.1,
+          "lower": 3.81298448150151,
+          "upper": 11.3014255538401
+        }
+      ],
+      "varianceRatio": [
+        {"ratio": 0.688524590163935, "lower": 0.321436136256667, "upper": 1.45972846568377}
+      ]
+    },
+    "summarized_threeGroups": [
+      {"test": "Bartlett's", "stat": 0.962591073571516, "df1": 2, "p": 0.617982254223298}
+    ]
+  },
+  "oneCorrelation": {
+    "pearson_twoSided": [
+      {
+        "test": "Pearson's r",
+        "n": 100,
+        "r": 0.657010063712354,
+        "p": 1.14241004897578e-13,
+        "lowerCi": 0.528837761032306,
+        "upperCi": 0.755882537664299,
+        "effectSize": 0.787534492197655,
+        "seEffectSize": 0.101534616513362,
+        "vsmpr": 108058876213.748
+      }
+    ],
+    "pearson_testValue03_greater": [
+      {
+        "test": "Pearson's r",
+        "n": 100,
+        "r": 0.657010063712354,
+        "p": 1.25140506434075e-06
+      }
+    ],
+    "spearman_kendall": {
+      "spearman": {"r": 0.692277227722772, "p": 1.497150346871e-15},
+      "kendall": {"r": 0.503030303030303, "p": 1.211569301536e-13}
+    }
+  },
+  "twoCorrelations": {
+    "independent": [
+      {
+        "term": "Correlation (contcor1, contcor2): Group f",
+        "n": 50,
+        "est": 0.655439006126101,
+        "lowerCi": 0.461239866741707,
+        "upperCi": 0.789711750760164
+      },
+      {
+        "term": "Correlation (contcor1, contcor2): Group m",
+        "n": 50,
+        "est": 0.661989783974437,
+        "lowerCi": 0.470301369433625,
+        "upperCi": 0.794027363620302
+      },
+      {
+        "term": "Difference",
+        "est": -0.00655077784833602,
+        "z": -0.0560981286245177,
+        "p": 0.955263634734093,
+        "lowerCi": -0.241385247584739,
+        "upperCi": 0.227486864894737
+      }
+    ],
+    "dependent_overlapping": [
+      {
+        "term": "Correlation (contNormal, contcor1)",
+        "n": 100,
+        "est": 0.161031927910319,
+        "lowerCi": -0.03654199812317,
+        "upperCi": 0.346490687832583
+      },
+      {
+        "term": "Correlation (contNormal, contcor2)",
+        "n": 100,
+        "est": 0.0319398198963566,
+        "lowerCi": -0.165516676471205,
+        "upperCi": 0.226934252090014
+      },
+      {
+        "term": "Difference",
+        "est": 0.129092108013963,
+        "z": 1.54576698524675,
+        "p": 0.122160853072484,
+        "lowerCi": -0.0338379648525847,
+        "upperCi": 0.288373786761486
+      }
+    ],
+    "dependent_nonoverlapping": [
+      {
+        "term": "Correlation (contcor1, contcor2)",
+        "n": 100,
+        "est": 0.657010063712354,
+        "lowerCi": 0.528837761032307,
+        "upperCi": 0.755882537664299
+      },
+      {
+        "term": "Correlation (contNormal, contGamma)",
+        "n": 100,
+        "est": -0.0592003859505643,
+        "lowerCi": -0.252680329590477,
+        "upperCi": 0.138832075039338
+      },
+      {
+        "term": "Difference",
+        "est": 0.716210449662918,
+        "z": 5.86167303369431,
+        "p": 4.58226636245786e-09,
+        "lowerCi": 0.480659021004084,
+        "upperCi": 0.933211086268993
+      }
+    ]
+  },
+  "multipleCorrelations": {
+    "pairwise_pearson": [
+      {
+        "variable1": "contcor1",
+        "variable2": "contcor2",
+        "pearson_estimate": 0.657010063712354,
+        "pearson_p.value": 1.14241004897578e-13,
+        "pearson_lower.ci": 0.528837761032306,
+        "pearson_upper.ci": 0.755882537664299
+      }
+    ]
+  }
+}
