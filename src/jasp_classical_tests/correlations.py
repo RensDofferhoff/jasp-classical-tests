@@ -25,6 +25,7 @@ from ._common import (
     coerce_str_list,
     dataset_has_columns,
     display_name,
+    display_name_map,
     extract_df_with_row_ids,
     make_footnotes,
     normalize_alternative,
@@ -513,10 +514,9 @@ def _one_corr_compute_step(
     sub: jasp.DatasetView,
     v1: str,
     v2: str,
-    methods: tuple[str, ...],
+    method: str,
     test_value: float,
     alternative: Alternative,
-    ci_level: float,
 ) -> dict[str, Any]:
     df = sub.to_polars()
     x0 = series_to_numeric(df.get_column(v1))
@@ -528,65 +528,52 @@ def _one_corr_compute_step(
     if n < 3:
         raise ValueError("At least 3 complete observations are required.")
 
-    results: dict[str, dict[str, Any]] = {}
-    for m in methods:
-        if m == "pearson":
-            res_p = stats.pearsonr(x, y, alternative=alternative)
-            r = float(res_p.statistic)
-            p = float(res_p.pvalue)
-        elif m == "spearman":
-            res_s = stats.spearmanr(x, y)
-            r = float(res_s.statistic)
-            has_ties = len(np.unique(x)) < n or len(np.unique(y)) < n
-            p = _spearman_p_value(r, n, alternative=alternative, has_ties=has_ties)
+    if method == "pearson":
+        res_p = stats.pearsonr(x, y, alternative=alternative)
+        r = float(res_p.statistic)
+        p = float(res_p.pvalue)
+    elif method == "spearman":
+        res_s = stats.spearmanr(x, y)
+        r = float(res_s.statistic)
+        has_ties = len(np.unique(x)) < n or len(np.unique(y)) < n
+        p = _spearman_p_value(r, n, alternative=alternative, has_ties=has_ties)
+    else:
+        res_k = stats.kendalltau(x, y, variant="b", alternative=alternative)
+        r = float(res_k.statistic)
+        p = float(res_k.pvalue)
+
+    if test_value != 0.0 and math.isfinite(r):
+        if abs(r) >= 1.0 or abs(test_value) >= 1.0:
+            p = 0.0 if r != test_value else 1.0
         else:
-            res_k = stats.kendalltau(x, y, variant="b", alternative=alternative)
-            r = float(res_k.statistic)
-            p = float(res_k.pvalue)
-
-        if test_value != 0.0 and math.isfinite(r):
-            if abs(r) >= 1.0 or abs(test_value) >= 1.0:
-                p = 0.0 if r != test_value else 1.0
+            z = (math.atanh(r) - math.atanh(test_value)) * math.sqrt(n - 3)
+            if alternative == "two-sided":
+                p = float(2.0 * stats.norm.cdf(-abs(z)))
+            elif alternative == "greater":
+                p = float(stats.norm.sf(z))
             else:
-                z = (math.atanh(r) - math.atanh(test_value)) * math.sqrt(n - 3)
-                if alternative == "two-sided":
-                    p = float(2.0 * stats.norm.cdf(-abs(z)))
-                elif alternative == "greater":
-                    p = float(stats.norm.sf(z))
-                else:
-                    p = float(stats.norm.cdf(z))
+                p = float(stats.norm.cdf(z))
 
-        ci_lo, ci_hi = (
-            _corr_fisher_ci(r, n, alternative, ci_level)
-            if m == "pearson"
-            else (None, None)
-        )
-        eff_z = math.atanh(r) if (math.isfinite(r) and abs(r) < 1.0) else float("nan")
-        se_eff = _one_cor_effect_size_se(r, n, m)
-        results[m] = {
-            "n": n,
-            "r": r,
-            "p": p,
-            "lowerCi": ci_lo,
-            "upperCi": ci_hi,
-            "effectSize": eff_z,
-            "seEffectSize": se_eff,
-            "vsmpr": vovk_sellke_mpr(p),
-        }
-    return {"n": n, "methods": results}
+    eff_z = math.atanh(r) if (math.isfinite(r) and abs(r) < 1.0) else float("nan")
+    se_eff = _one_cor_effect_size_se(r, n, method)
+    return {
+        "n": n,
+        "r": r,
+        "p": p,
+        "effectSize": eff_z,
+        "seEffectSize": se_eff,
+        "vsmpr": vovk_sellke_mpr(p),
+    }
 
 
-@jasp.step(cache="auto")
-def _one_corr_bootstrap_step(
+def _one_corr_bootstrap_impl(
     sub: jasp.DatasetView,
     v1: str,
     v2: str,
-    methods: tuple[str, ...],
-    alternative: Alternative,
-    ci_level: float,
+    method: str,
     samples: int,
     seed: int,
-) -> dict[str, tuple[float, float]]:
+) -> np.ndarray:
     df = sub.to_polars()
     x0 = series_to_numeric(df.get_column(v1))
     y0 = series_to_numeric(df.get_column(v2))
@@ -595,7 +582,7 @@ def _one_corr_bootstrap_step(
     y = y0[ok]
     n = len(x)
     rng = np.random.default_rng(int(seed))
-    est: dict[str, np.ndarray] = {m: np.full(samples, np.nan, dtype=np.float64) for m in methods}
+    est = np.full(samples, np.nan, dtype=np.float64)
 
     for i in range(samples):
         if i % 100 == 0:
@@ -604,15 +591,26 @@ def _one_corr_bootstrap_step(
         xb, yb = x[idx], y[idx]
         if float(np.std(xb, ddof=1)) == 0.0 or float(np.std(yb, ddof=1)) == 0.0:
             continue
-        for m in methods:
-            if m == "pearson":
-                est[m][i] = float(np.corrcoef(xb, yb)[0, 1])
-            elif m == "spearman":
-                est[m][i] = float(stats.spearmanr(xb, yb).statistic)
-            else:
-                est[m][i] = float(stats.kendalltau(xb, yb, variant="b").statistic)
+        if method == "pearson":
+            est[i] = float(np.corrcoef(xb, yb)[0, 1])
+        elif method == "spearman":
+            est[i] = float(stats.spearmanr(xb, yb).statistic)
+        else:
+            est[i] = float(stats.kendalltau(xb, yb, variant="b").statistic)
 
-    return {m: _percentile_ci(est[m], alternative, ci_level) for m in methods}
+    return est
+
+
+@jasp.step(cache="always")
+def _one_corr_bootstrap_step(
+    sub: jasp.DatasetView,
+    v1: str,
+    v2: str,
+    method: str,
+    samples: int,
+    seed: int,
+) -> np.ndarray:
+    return _one_corr_bootstrap_impl(sub, v1, v2, method, samples, seed)
 
 
 @jasp.analysis("oneCorrelation", options_model=OneCorrelationOptions)
@@ -681,30 +679,17 @@ def one_correlation(data: jasp.Dataset, opts: OneCorrelationOptions) -> jasp.Rep
 
     rows: list[dict[str, Any]] = []
     if table_ready:
-        core = _one_corr_compute_step(
-            sub, v1, v2, tuple(methods), opts.test_value, opts.alternative, opts.ci_level
-        )
-        boot_cis = (
-            _one_corr_bootstrap_step(
-                sub,
-                v1,
-                v2,
-                tuple(methods),
-                opts.alternative,
-                opts.ci_level,
-                opts.ci_bootstrap_samples,
-                int(opts.seed) if opts.set_seed else 1,
-            )
-            if (opts.ci and opts.ci_bootstrap)
-            else None
-        )
         lbls = {
             "pearson": "Pearson's r",
             "spearman": "Spearman's rho",
             "kendall": "Kendall's tau B",
         }
+        boot_fn = _one_corr_bootstrap_step if opts.set_seed else _one_corr_bootstrap_impl
+        seed_val = int(opts.seed) if opts.set_seed else 1
         for m in methods:
-            mr = core["methods"][m]
+            mr = _one_corr_compute_step(
+                sub, v1, v2, m, opts.test_value, opts.alternative
+            )
             r_obj: dict[str, Any] = {
                 "test": lbls[m],
                 "n": mr["n"],
@@ -712,11 +697,25 @@ def one_correlation(data: jasp.Dataset, opts: OneCorrelationOptions) -> jasp.Rep
                 "p": mr["p"],
             }
             if opts.ci:
-                if boot_cis is not None:
-                    r_obj["lowerCi"], r_obj["upperCi"] = boot_cis[m]
+                if opts.ci_bootstrap:
+                    draws = boot_fn(
+                        sub,
+                        v1,
+                        v2,
+                        m,
+                        opts.ci_bootstrap_samples,
+                        seed_val,
+                    )
+                    r_obj["lowerCi"], r_obj["upperCi"] = _percentile_ci(
+                        draws, opts.alternative, opts.ci_level
+                    )
+                elif m == "pearson":
+                    r_obj["lowerCi"], r_obj["upperCi"] = _corr_fisher_ci(
+                        mr["r"], mr["n"], opts.alternative, opts.ci_level
+                    )
                 else:
-                    r_obj["lowerCi"] = mr["lowerCi"]
-                    r_obj["upperCi"] = mr["upperCi"]
+                    r_obj["lowerCi"] = None
+                    r_obj["upperCi"] = None
             if opts.effect_size:
                 r_obj["effectSize"] = mr["effectSize"]
                 r_obj["seEffectSize"] = mr["seEffectSize"]
@@ -800,8 +799,6 @@ def _two_cor_independent_step(
     v1: str,
     v2: str,
     group_col: str,
-    v1_disp: str,
-    v2_disp: str,
     alternative: Alternative,
     ci_level: float,
 ) -> dict[str, Any]:
@@ -828,7 +825,9 @@ def _two_cor_independent_step(
         xg = x_all[idx]
         yg = y_all[idx]
         if float(np.std(xg, ddof=1)) == 0.0 or float(np.std(yg, ddof=1)) == 0.0:
-            raise ValueError(f"Group '{lv}' has zero variance in {v1_disp} or {v2_disp}.")
+            raise ValueError(
+                f"Group '{lv}' has zero variance in {sub.display_name(v1)} or {sub.display_name(v2)}."
+            )
         r_g = max(min(float(np.corrcoef(xg, yg)[0, 1]), 1.0), -1.0)
         groups.append((len(xg), r_g))
 
@@ -845,12 +844,11 @@ def _two_cor_independent_step(
 
     ci1 = _corr_fisher_ci(r1, n1, alternative, ci_level)
     ci2 = _corr_fisher_ci(r2, n2, alternative, ci_level)
-    lbl = f"Correlation ({v1_disp}, {v2_disp})"
     return {
         "rows": [
-            {"term": f"{lbl}: Group {lvls[0]}", "n": n1, "est": r1, "z": None, "p": None, "lowerCi": ci1[0], "upperCi": ci1[1]},
-            {"term": f"{lbl}: Group {lvls[1]}", "n": n2, "est": r2, "z": None, "p": None, "lowerCi": ci2[0], "upperCi": ci2[1]},
-            {"term": "Difference", "n": None, "est": r1 - r2, "z": z_stat, "p": p_val, "lowerCi": diff_lo, "upperCi": diff_hi},
+            {"kind": "group", "level": lvls[0], "n": n1, "est": r1, "z": None, "p": None, "lowerCi": ci1[0], "upperCi": ci1[1]},
+            {"kind": "group", "level": lvls[1], "n": n2, "est": r2, "z": None, "p": None, "lowerCi": ci2[0], "upperCi": ci2[1]},
+            {"kind": "diff", "n": None, "est": r1 - r2, "z": z_stat, "p": p_val, "lowerCi": diff_lo, "upperCi": diff_hi},
         ],
         "footnotes": [
             "Fisher's (1925) z-test and Zou's (2007) confidence interval for the difference between two independent correlations."
@@ -862,7 +860,6 @@ def _two_cor_independent_step(
 def _two_cor_dependent_step(
     sub: jasp.DatasetView,
     vars_list: list[str],
-    disp_list: list[str],
     overlapping: bool,
     alternative: Alternative,
     ci_level: float,
@@ -901,8 +898,7 @@ def _two_cor_dependent_step(
         l2, u2 = math.tanh(_atanh_ieee(r_jh) - z_x), math.tanh(_atanh_ieee(r_jh) + z_x)
         diff_lo, diff_hi = _safe_diff_ci(r_jk, r_jh, l1, u1, l2, u2, cc)
         r1, r2 = r_jk, r_jh
-        lbl1 = f"Correlation ({disp_list[0]}, {disp_list[1]})"
-        lbl2 = f"Correlation ({disp_list[0]}, {disp_list[2]})"
+        pair1, pair2 = (0, 1), (0, 2)
         note = "Steiger's (1980) z-test and Zou's (2007) confidence interval for the difference between two overlapping correlations."
     else:
         r_jk = float(cmat[0, 1])
@@ -933,17 +929,16 @@ def _two_cor_dependent_step(
         l2, u2 = math.tanh(_atanh_ieee(r_hm) - z_x), math.tanh(_atanh_ieee(r_hm) + z_x)
         diff_lo, diff_hi = _safe_diff_ci(r_jk, r_hm, l1, u1, l2, u2, cc)
         r1, r2 = r_jk, r_hm
-        lbl1 = f"Correlation ({disp_list[0]}, {disp_list[1]})"
-        lbl2 = f"Correlation ({disp_list[2]}, {disp_list[3]})"
+        pair1, pair2 = (0, 1), (2, 3)
         note = "Steiger's (1980) z-test and Zou's (2007) confidence interval for the difference between two non-overlapping correlations."
 
     ci1 = _corr_fisher_ci(r1, n, alternative, ci_level)
     ci2 = _corr_fisher_ci(r2, n, alternative, ci_level)
     return {
         "rows": [
-            {"term": lbl1, "n": n, "est": r1, "z": None, "p": None, "lowerCi": ci1[0], "upperCi": ci1[1]},
-            {"term": lbl2, "n": n, "est": r2, "z": None, "p": None, "lowerCi": ci2[0], "upperCi": ci2[1]},
-            {"term": "Difference", "n": None, "est": r1 - r2, "z": z_stat, "p": p_val, "lowerCi": diff_lo, "upperCi": diff_hi},
+            {"kind": "pair", "pair": pair1, "n": n, "est": r1, "z": None, "p": None, "lowerCi": ci1[0], "upperCi": ci1[1]},
+            {"kind": "pair", "pair": pair2, "n": n, "est": r2, "z": None, "p": None, "lowerCi": ci2[0], "upperCi": ci2[1]},
+            {"kind": "diff", "n": None, "est": r1 - r2, "z": z_stat, "p": p_val, "lowerCi": diff_lo, "upperCi": diff_hi},
         ],
         "footnotes": [note],
     }
@@ -1002,8 +997,6 @@ def two_correlations(data: jasp.Dataset, opts: TwoCorrelationsOptions) -> jasp.R
             vars_num[0],
             vars_num[1],
             opts.grouping_variable,
-            disp_map[vars_num[0]],
-            disp_map[vars_num[1]],
             opts.alternative,
             opts.ci_level,
         )
@@ -1014,7 +1007,6 @@ def two_correlations(data: jasp.Dataset, opts: TwoCorrelationsOptions) -> jasp.R
         res = _two_cor_dependent_step(
             sub,
             vars_num,
-            [disp_map[v] for v in vars_num],
             True,
             opts.alternative,
             opts.ci_level,
@@ -1027,7 +1019,6 @@ def two_correlations(data: jasp.Dataset, opts: TwoCorrelationsOptions) -> jasp.R
         res = _two_cor_dependent_step(
             sub,
             vars_num,
-            [disp_map[v] for v in vars_num],
             False,
             opts.alternative,
             opts.ci_level,
@@ -1039,8 +1030,15 @@ def two_correlations(data: jasp.Dataset, opts: TwoCorrelationsOptions) -> jasp.R
 
     rows: list[dict[str, Any]] = []
     for raw_r in res["rows"]:
+        if raw_r["kind"] == "group":
+            term_lbl = f"Correlation ({disp_map[vars_num[0]]}, {disp_map[vars_num[1]]}): Group {raw_r['level']}"
+        elif raw_r["kind"] == "pair":
+            pi, pj = raw_r["pair"]
+            term_lbl = f"Correlation ({disp_map[vars_num[pi]]}, {disp_map[vars_num[pj]]})"
+        else:
+            term_lbl = "Difference"
         r_obj: dict[str, Any] = {
-            "term": raw_r["term"],
+            "term": term_lbl,
             "n": raw_r["n"],
             "est": raw_r["est"],
             "z": raw_r["z"],
@@ -1207,6 +1205,7 @@ def _partial_corr_one(
     return (r_val, p_val, cov_raw, fish_z, se_eff)
 
 
+@jasp.step(cache="auto")
 def _multivariate_shapiro(mat: np.ndarray) -> tuple[float, float]:
     mat = mat[np.all(np.isfinite(mat), axis=1)]
     n, p = mat.shape
@@ -1235,6 +1234,7 @@ def _multivariate_shapiro(mat: np.ndarray) -> tuple[float, float]:
     return (w_star, p_val)
 
 
+@jasp.step(cache="auto")
 def _royston_test(mat: np.ndarray) -> tuple[float, float]:
     mat = mat[np.all(np.isfinite(mat), axis=1)]
     n, p = mat.shape
@@ -1269,6 +1269,7 @@ def _royston_test(mat: np.ndarray) -> tuple[float, float]:
     return (float(h_stat), float(stats.chi2.sf(h_stat, df=e_val)))
 
 
+@jasp.step(cache="auto")
 def _mardia_test(mat: np.ndarray) -> dict[str, float]:
     mat = mat[np.all(np.isfinite(mat), axis=1)]
     n, p = mat.shape
@@ -1297,6 +1298,7 @@ def _mardia_test(mat: np.ndarray) -> dict[str, float]:
     return {"skew_stat": chi_s, "skew_p": p_s, "kurt_stat": z_k, "kurt_p": p_k}
 
 
+@jasp.step(cache="always")
 def _energy_normality_test(mat: np.ndarray, b_reps: int = 150) -> tuple[float, float]:
     mat = mat[np.all(np.isfinite(mat), axis=1)]
     n, d = mat.shape
@@ -1398,25 +1400,30 @@ def _cor_pair_core(
 
 
 @jasp.step(cache="auto")
-def _mc_core_step(
+def _mc_pair_data_step(
     sub: jasp.DatasetView,
-    row_ids: np.ndarray,
-    vars_list: list[str],
-    p_vars: list[str],
-    methods: tuple[str, ...],
-    alternative: Alternative,
-    na_action: Literal["pairwise", "listwise"],
+    v1: str,
+    v2: str,
+    p_vars: tuple[str, ...],
+    listwise_vars: tuple[str, ...] | None,
 ) -> dict[str, Any]:
     df_sub = sub.to_polars()
-    cols_keep = list(dict.fromkeys([*vars_list, *p_vars]))
+    base_ids = sub.base_row_ids()
+    if base_ids is not None and len(base_ids) == df_sub.height:
+        rids = np.asarray(base_ids, dtype=np.int64)
+    else:
+        rids = np.arange(df_sub.height, dtype=np.int64)
+
+    cols_keep = list(
+        dict.fromkeys([v1, v2, *p_vars, *(listwise_vars or ())])
+    )
     arr_map: dict[str, np.ndarray] = {
         c: series_to_numeric(df_sub.get_column(c)) for c in cols_keep
     }
-    rids = np.asarray(row_ids, dtype=np.int64)
 
-    if na_action == "listwise":
+    if listwise_vars is not None:
         all_ok = np.ones(len(rids), dtype=bool)
-        for c in cols_keep:
+        for c in listwise_vars:
             all_ok &= np.isfinite(arr_map[c])
         arr_map = {c: v[all_ok] for c, v in arr_map.items()}
         rids = rids[all_ok]
@@ -1427,20 +1434,77 @@ def _mc_core_step(
         arr_map = {c: v[p_ok] for c, v in arr_map.items()}
         rids = rids[p_ok]
 
-    z_full = np.column_stack([arr_map[c] for c in p_vars]) if p_vars else None
-    p = len(vars_list)
-    pairs: dict[str, Any] = {}
-    for i in range(p - 1):
-        for j in range(i + 1, p):
-            pairs[f"{i}:{j}"] = _cor_pair_core(
-                arr_map[vars_list[i]],
-                arr_map[vars_list[j]],
-                z_full,
-                rids,
-                methods,
-                alternative,
+    x = arr_map[v1]
+    y = arr_map[v2]
+    z_mat = np.column_stack([arr_map[c] for c in p_vars]) if p_vars else None
+    if z_mat is None:
+        ok = np.isfinite(x) & np.isfinite(y)
+        xv, yv, zv = x[ok], y[ok], None
+    else:
+        ok = np.isfinite(x) & np.isfinite(y) & np.all(np.isfinite(z_mat), axis=1)
+        xv, yv, zv = x[ok], y[ok], z_mat[ok, :]
+    rv = rids[ok]
+    n = len(xv)
+    valid_pair = n >= 3 and float(np.std(xv, ddof=1)) > 0.0 and float(np.std(yv, ddof=1)) > 0.0
+    pair_cov = float(np.cov(xv, yv, ddof=1)[0, 1]) if valid_pair else float("nan")
+    px, py = _residualize_pair(xv, yv, zv) if (zv is not None and n >= 3) else (xv, yv)
+    return {
+        "n": int(n),
+        "cov": pair_cov,
+        "valid_pair": valid_pair,
+        "x": xv,
+        "y": yv,
+        "Z": zv,
+        "plot_x": px,
+        "plot_y": py,
+        "row_ids": rv,
+    }
+
+
+@jasp.step(cache="auto")
+def _mc_pair_method_step(
+    pair_data: dict[str, Any],
+    method: str,
+    alternative: Alternative,
+) -> dict[str, float]:
+    xv: np.ndarray = pair_data["x"]
+    yv: np.ndarray = pair_data["y"]
+    zv: np.ndarray | None = pair_data["Z"]
+    n = int(pair_data["n"])
+    valid_pair = bool(pair_data["valid_pair"])
+    r_val = float("nan")
+    p_val = float("nan")
+    cov_val = float(pair_data["cov"])
+    fish_z = float("nan")
+    se_eff = float("nan")
+    if valid_pair:
+        if zv is None:
+            if method == "pearson":
+                res_p = stats.pearsonr(xv, yv, alternative=alternative)
+                r_val, p_val = float(res_p.statistic), float(res_p.pvalue)
+            elif method == "spearman":
+                res_s = stats.spearmanr(xv, yv)
+                r_val = float(res_s.statistic)
+                has_ties = len(np.unique(xv)) < n or len(np.unique(yv)) < n
+                p_val = _spearman_p_value(r_val, n, alternative=alternative, has_ties=has_ties)
+            else:
+                res_k = stats.kendalltau(xv, yv, variant="b", alternative=alternative)
+                r_val, p_val = float(res_k.statistic), float(res_k.pvalue)
+            if math.isfinite(r_val) and abs(r_val) < 1.0:
+                fish_z = float(math.atanh(r_val))
+            se_eff = _one_cor_effect_size_se(r_val, n, method)
+        else:
+            r_val, p_val, cov_val, fish_z, se_eff = _partial_corr_one(
+                xv, yv, zv, method, alternative  # type: ignore[arg-type]
             )
-    return {"pairs": pairs, "cols": {c: arr_map[c] for c in vars_list}, "raw_cols": arr_map}
+    return {
+        "r": r_val,
+        "p": p_val,
+        "vsmpr": vovk_sellke_mpr(p_val),
+        "cov": cov_val,
+        "effect_size": fish_z,
+        "se_effect_size": se_eff,
+    }
 
 
 def _stat_cor_vec(x: np.ndarray, y: np.ndarray, z_mat: np.ndarray | None, method: str) -> float:
@@ -1455,50 +1519,50 @@ def _stat_cor_vec(x: np.ndarray, y: np.ndarray, z_mat: np.ndarray | None, method
     return float(stats.kendalltau(x, y, variant="b").statistic)
 
 
+@jasp.step(cache="always")
+def _mc_pair_boot_draws_step(
+    pair_data: dict[str, Any],
+    method: str,
+    boot_samples: int,
+    seed: int = 1,
+) -> np.ndarray:
+    n = int(pair_data["n"])
+    if n < 4:
+        return np.empty(0, dtype=np.float64)
+    x: np.ndarray = pair_data["x"]
+    y: np.ndarray = pair_data["y"]
+    z_mat: np.ndarray | None = pair_data["Z"]
+    rng = np.random.default_rng(int(seed))
+    boot_vals = np.empty(boot_samples, dtype=np.float64)
+    for b in range(boot_samples):
+        if b % 50 == 0:
+            jasp.check_cancelled()
+        idx = rng.integers(0, n, size=n)
+        zb = z_mat[idx, :] if z_mat is not None else None
+        boot_vals[b] = _stat_cor_vec(x[idx], y[idx], zb, method)
+    return boot_vals
+
+
 @jasp.step(cache="auto")
-def _mc_ci_step(
-    core: dict[str, Any],
+def _mc_pair_analytic_ci_step(
+    pair_data: dict[str, Any],
+    method_res: dict[str, float],
     has_partial: bool,
-    methods: tuple[str, ...],
+    method: str,
     ci_level: float,
     alternative: Alternative,
-    bootstrap: bool,
-    boot_samples: int,
-) -> dict[str, dict[str, tuple[float, float]]]:
-    pairs = core["pairs"]
-    out: dict[str, dict[str, tuple[float, float]]] = {}
-    rng = np.random.default_rng(1)
-    for key, rec in pairs.items():
-        out[key] = {}
-        n = int(rec["n"])
-        x: np.ndarray = rec["x"]
-        y: np.ndarray = rec["y"]
-        z_mat: np.ndarray | None = rec["Z"]
-        for m in methods:
-            jasp.check_cancelled()
-            mr = rec["methods"][m]
-            if bootstrap and n >= 4:
-                boot_vals = np.empty(boot_samples, dtype=np.float64)
-                for b in range(boot_samples):
-                    if b % 50 == 0:
-                        jasp.check_cancelled()
-                    idx = rng.integers(0, n, size=n)
-                    zb = z_mat[idx, :] if z_mat is not None else None
-                    boot_vals[b] = _stat_cor_vec(x[idx], y[idx], zb, m)
-                out[key][m] = _percentile_ci(boot_vals, alternative, ci_level)
-            elif not has_partial:
-                out[key][m] = _correlation_ci(
-                    mr["r"],
-                    n,
-                    x=x,
-                    y=y,
-                    method=m,  # type: ignore[arg-type]
-                    ci_level=ci_level,
-                    alternative=alternative,
-                )
-            else:
-                out[key][m] = (float("nan"), float("nan"))
-    return out
+) -> tuple[float, float]:
+    if has_partial:
+        return (float("nan"), float("nan"))
+    return _correlation_ci(
+        method_res["r"],
+        int(pair_data["n"]),
+        x=pair_data["x"],
+        y=pair_data["y"],
+        method=method,  # type: ignore[arg-type]
+        ci_level=ci_level,
+        alternative=alternative,
+    )
 
 
 def _correlation_matrix_grid(
@@ -1617,35 +1681,78 @@ def multiple_correlations(
         return report
 
     sub = data.select(all_cols)
-    _, rids, disp_map = extract_df_with_row_ids(data, all_cols, complete=False)
+    disp_map = display_name_map(data, all_cols)
     disp_vars = [disp_map[v] for v in vars_list]
     disp_pvars = [disp_map[v] for v in p_vars]
     has_partial = len(p_vars) > 0
+    p_vars_t = tuple(p_vars)
+    listwise_vars_t = tuple(sorted(set(all_cols))) if opts.na_action == "listwise" else None
 
-    core = _mc_core_step(
-        sub=sub,
-        row_ids=rids,
-        vars_list=vars_list,
-        p_vars=p_vars,
-        methods=tuple(methods),
-        alternative=opts.alternative,
-        na_action=opts.na_action,
-    )
-    pairs = core["pairs"]
+    pairs: dict[str, Any] = {}
+    ci_res: dict[str, dict[str, tuple[float, float]]] | None = {} if opts.ci else None
+    for i in range(len(vars_list) - 1):
+        for j in range(i + 1, len(vars_list)):
+            vi, vj = vars_list[i], vars_list[j]
+            key = f"{i}:{j}"
+            pair_sub = (
+                sub
+                if listwise_vars_t is not None
+                else data.select(list(dict.fromkeys([vi, vj, *p_vars])))
+            )
+            pdata = _mc_pair_data_step(pair_sub, vi, vj, p_vars_t, listwise_vars_t)
+            m_res: dict[str, dict[str, float]] = {}
+            if ci_res is not None:
+                ci_res[key] = {}
+            for m in methods:
+                mr = _mc_pair_method_step(pdata, m, opts.alternative)
+                m_res[m] = mr
+                if ci_res is not None:
+                    if opts.ci_bootstrap and int(pdata["n"]) >= 4:
+                        draws = _mc_pair_boot_draws_step(
+                            pdata, m, opts.ci_bootstrap_samples, 1
+                        )
+                        ci_res[key][m] = _percentile_ci(
+                            draws, opts.alternative, opts.ci_level
+                        )
+                    else:
+                        ci_res[key][m] = _mc_pair_analytic_ci_step(
+                            pdata,
+                            mr,
+                            has_partial,
+                            m,
+                            opts.ci_level,
+                            opts.alternative,
+                        )
+            pairs[key] = {**pdata, "methods": m_res}
 
-    ci_res = (
-        _mc_ci_step(
-            core=core,
-            has_partial=has_partial,
-            methods=tuple(methods),
-            ci_level=opts.ci_level,
-            alternative=opts.alternative,
-            bootstrap=opts.ci_bootstrap,
-            boot_samples=opts.ci_bootstrap_samples,
-        )
-        if opts.ci
-        else None
+    need_raw_cols = (
+        opts.means_and_sd
+        or opts.cross_products
+        or opts.assumption_check_multivariate_shapiro
+        or opts.assumption_check_multivariate_royston
+        or opts.assumption_check_multivariate_mardia
+        or opts.assumption_check_multivariate_energy
+        or (opts.scatter_plot and not (len(vars_list) == 2 or opts.pairwise_display))
     )
+    raw_cols_map: dict[str, np.ndarray] = {}
+    if need_raw_cols:
+        df_all = sub.to_polars()
+        raw_cols_map = {c: series_to_numeric(df_all.get_column(c)) for c in all_cols}
+        if opts.na_action == "listwise":
+            all_ok = np.ones(df_all.height, dtype=bool)
+            for c in all_cols:
+                all_ok &= np.isfinite(raw_cols_map[c])
+            raw_cols_map = {c: v[all_ok] for c, v in raw_cols_map.items()}
+        elif p_vars:
+            p_ok = np.ones(df_all.height, dtype=bool)
+            for c in p_vars:
+                p_ok &= np.isfinite(raw_cols_map[c])
+            raw_cols_map = {c: v[p_ok] for c, v in raw_cols_map.items()}
+    core: dict[str, Any] = {
+        "pairs": pairs,
+        "cols": {c: raw_cols_map[c] for c in vars_list} if raw_cols_map else {},
+        "raw_cols": raw_cols_map,
+    }
 
     method_lbls = {"pearson": "Pearson", "spearman": "Spearman", "kendall": "Kendall"}
     r_sym = {"pearson": "r", "spearman": "rho", "kendall": "tau B"}

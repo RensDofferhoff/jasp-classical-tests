@@ -269,7 +269,7 @@ class PairedSamplesTestsOptions(BaseModel):
 
 class OneSampleSummary(BaseModel):
     var: str
-    disp: str
+    disp: str = ""
     n: int
     mean: float
     sd: float
@@ -291,13 +291,14 @@ class OneSampleStat(BaseModel):
     es_ci_lo: float | None = None
     es_ci_hi: float | None = None
     used_conf_level: float | None = None
+    nd: int | None = None
 
 
 class GroupSplit(BaseModel):
     var: str
-    var_disp: str
+    var_disp: str = ""
     group_col: str
-    group_disp: str
+    group_disp: str = ""
     level1: str
     level2: str
     n1: int
@@ -329,8 +330,8 @@ class IndepStat(BaseModel):
 class PairSummary(BaseModel):
     v1: str
     v2: str
-    v1_disp: str
-    v2_disp: str
+    v1_disp: str = ""
+    v2_disp: str = ""
     n: int
     mean1: float
     sd1: float
@@ -361,6 +362,7 @@ class PairedStat(BaseModel):
     es_ci_lo: float | None = None
     es_ci_hi: float | None = None
     used_conf_level: float | None = None
+    nd: int | None = None
 
 
 # ── One Sample Tests ──────────────────────────────────────────────────────────
@@ -412,11 +414,12 @@ def _extract_one_sample_array(
 def _extract_one_sample_summary_step(
     sub: jasp.DatasetView,
     var: str,
-    disp: str,
-    listwise_vars: list[str] | None = None,
+    listwise_vars: tuple[str, ...] | None = None,
 ) -> OneSampleSummary:
-    summary, _ = _extract_one_sample_array(sub, var, disp, listwise_vars=listwise_vars)
-    return summary
+    summary, _ = _extract_one_sample_array(
+        sub, var, sub.display_name(var), listwise_vars=list(listwise_vars) if listwise_vars else None
+    )
+    return summary.model_copy(update={"disp": ""})
 
 
 @jasp.step(cache="auto")
@@ -506,14 +509,14 @@ def _fit_one_sample_z_step(
 def _fit_one_sample_wilcoxon_step(
     sub: jasp.DatasetView,
     var: str,
-    disp: str,
     test_value: float,
     alternative: Alternative,
     ci_level: float = 0.95,
-    effect_size_ci_level: float = 0.95,
-    listwise_vars: list[str] | None = None,
+    listwise_vars: tuple[str, ...] | None = None,
 ) -> OneSampleStat:
-    _, x = _extract_one_sample_array(sub, var, disp, listwise_vars=listwise_vars)
+    _, x = _extract_one_sample_array(
+        sub, var, sub.display_name(var), listwise_vars=list(listwise_vars) if listwise_vars else None
+    )
     diff = x - test_value
     wres = wilcoxon_one_sample_test(diff, alternative=alternative, ci_level=ci_level, compute_ci=True)
     nd = int(wres["nd"])
@@ -533,21 +536,10 @@ def _fit_one_sample_wilcoxon_step(
             es_ci_lo=None,
             es_ci_hi=None,
             used_conf_level=ci_level,
+            nd=0,
         )
 
     r_rb = float(wres["r_rb"])
-    se_rb, es_lo, es_hi = rank_biserial_se_and_ci(
-        r_rb, nd, None, effect_size_ci_level, alternative
-    )
-    if (
-        es_lo is not None
-        and es_hi is not None
-        and math.isfinite(es_lo)
-        and math.isfinite(es_hi)
-        and es_lo == es_hi
-    ):
-        es_lo, es_hi = None, None
-
     return OneSampleStat(
         test="Wilcoxon",
         stat=float(wres["v_stat"]),
@@ -559,10 +551,11 @@ def _fit_one_sample_wilcoxon_step(
         ci_lo=wres["ci_lo"],
         ci_hi=wres["ci_hi"],
         effect_size=r_rb,
-        se_effect=math.tanh(se_rb) if math.isfinite(se_rb) else None,
-        es_ci_lo=es_lo,
-        es_ci_hi=es_hi,
+        se_effect=None,
+        es_ci_lo=None,
+        es_ci_hi=None,
         used_conf_level=float(wres["used_conf_level"]),
+        nd=nd,
     )
 
 
@@ -570,12 +563,13 @@ def _fit_one_sample_wilcoxon_step(
 def _one_sample_normality_step(
     sub: jasp.DatasetView,
     var: str,
-    disp: str,
-    listwise_vars: list[str] | None = None,
+    listwise_vars: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
-    _, x = _extract_one_sample_array(sub, var, disp, listwise_vars=listwise_vars)
+    _, x = _extract_one_sample_array(
+        sub, var, sub.display_name(var), listwise_vars=list(listwise_vars) if listwise_vars else None
+    )
     w, p = shapiro_wilk_safe(x)
-    return {"var": disp, "W": w, "p": p, "n": len(x)}
+    return {"W": w, "p": p, "n": len(x)}
 
 
 def _one_sample_descriptives_chart(
@@ -704,25 +698,27 @@ def one_sample_tests(data: jasp.Dataset, opts: OneSampleTestsOptions) -> jasp.Re
         return report
 
     use_listwise = opts.na_action == "listwise" and len(opts.dependent) > 1
-    listwise_vars = list(opts.dependent) if use_listwise else None
+    listwise_vars = tuple(sorted(set(opts.dependent))) if use_listwise else None
     full_sub = data.select(opts.dependent) if use_listwise else None
 
     main_rows: list[dict[str, Any]] = []
     norm_rows: list[dict[str, Any]] = []
     desc_rows: list[dict[str, Any]] = []
     summaries: list[OneSampleSummary] = []
+    wilcoxon_used_confs: list[float] = []
 
     for var in opts.dependent:
         disp = display_name(data, var)
         var_sub = full_sub if full_sub is not None else data.select([var])
-        summary = _extract_one_sample_summary_step(var_sub, var, disp, listwise_vars)
+        summary_raw = _extract_one_sample_summary_step(var_sub, var, listwise_vars)
+        summary = summary_raw.model_copy(update={"disp": disp})
         summaries.append(summary)
 
         tests_out: list[OneSampleStat] = []
         if opts.student:
             tests_out.append(
                 _fit_one_sample_student_step(
-                    summary,
+                    summary_raw,
                     opts.test_value,
                     opts.alternative,
                     opts.mean_difference_ci_level,
@@ -730,22 +726,40 @@ def one_sample_tests(data: jasp.Dataset, opts: OneSampleTestsOptions) -> jasp.Re
                 )
             )
         if opts.wilcoxon:
-            tests_out.append(
-                _fit_one_sample_wilcoxon_step(
-                    var_sub,
-                    var,
-                    disp,
-                    opts.test_value,
-                    opts.alternative,
-                    opts.mean_difference_ci_level,
-                    opts.effect_size_ci_level,
-                    listwise_vars,
-                )
+            w_res = _fit_one_sample_wilcoxon_step(
+                var_sub,
+                var,
+                opts.test_value,
+                opts.alternative,
+                opts.mean_difference_ci_level,
+                listwise_vars,
             )
+            if w_res.used_conf_level is not None:
+                wilcoxon_used_confs.append(float(w_res.used_conf_level))
+            if w_res.nd and w_res.effect_size is not None:
+                se_rb, es_lo, es_hi = rank_biserial_se_and_ci(
+                    w_res.effect_size, w_res.nd, None, opts.effect_size_ci_level, opts.alternative
+                )
+                if (
+                    es_lo is not None
+                    and es_hi is not None
+                    and math.isfinite(es_lo)
+                    and math.isfinite(es_hi)
+                    and es_lo == es_hi
+                ):
+                    es_lo, es_hi = None, None
+                w_res = w_res.model_copy(
+                    update={
+                        "se_effect": math.tanh(se_rb) if math.isfinite(se_rb) else None,
+                        "es_ci_lo": es_lo,
+                        "es_ci_hi": es_hi,
+                    }
+                )
+            tests_out.append(w_res)
         if opts.z_test:
             tests_out.append(
                 _fit_one_sample_z_step(
-                    summary,
+                    summary_raw,
                     opts.test_value,
                     opts.z_test_sd,
                     opts.alternative,
@@ -780,7 +794,7 @@ def one_sample_tests(data: jasp.Dataset, opts: OneSampleTestsOptions) -> jasp.Re
             main_rows.append(row)
 
         if opts.normality_test:
-            norm_rows.append(_one_sample_normality_step(var_sub, var, disp, listwise_vars))
+            norm_rows.append({"var": disp, **_one_sample_normality_step(var_sub, var, listwise_vars)})
 
         if opts.descriptives:
             desc_rows.append(
@@ -830,32 +844,11 @@ def one_sample_tests(data: jasp.Dataset, opts: OneSampleTestsOptions) -> jasp.Re
                 text="Vovk-Sellke Maximum p-Ratio: Based on the p-value, the maximum possible odds in favor of H₁ over H₀ equals 1/(-e p log(p)) for p ≤ .37 (Sellke, Bayarri, & Berger, 2001).",
             )
         )
-    if opts.wilcoxon and opts.mean_difference and opts.mean_difference_ci:
-        seen_used_conf: set[float] = set()
-        for r_m in main_rows:
-            pass  # resolved below via wilcoxon_used_confs
     report_used_confs = sorted(
         {
-            round(float(res_obj["used_conf"]), 6)
-            for res_obj in [
-                {
-                    "used_conf": (
-                        _fit_one_sample_wilcoxon_step(
-                            full_sub if full_sub is not None else data.select([var]),
-                            var,
-                            display_name(data, var),
-                            opts.test_value,
-                            opts.alternative,
-                            opts.mean_difference_ci_level,
-                            opts.effect_size_ci_level,
-                            listwise_vars,
-                        ).used_conf_level
-                    )
-                }
-                for var in opts.dependent
-            ]
-            if res_obj["used_conf"] is not None
-            and abs(float(res_obj["used_conf"]) - opts.mean_difference_ci_level) > 1e-6
+            round(uc, 6)
+            for uc in wilcoxon_used_confs
+            if abs(uc - opts.mean_difference_ci_level) > 1e-6
         }
     ) if (opts.wilcoxon and opts.mean_difference and opts.mean_difference_ci) else []
     for uc_idx, uc_val in enumerate(report_used_confs, start=1):
@@ -1077,15 +1070,18 @@ def _extract_two_groups_arrays(
 def _extract_group_summary_step(
     sub: jasp.DatasetView,
     var: str,
-    var_disp: str,
     group: str,
-    group_disp: str,
-    listwise_vars: list[str] | None = None,
+    listwise_vars: tuple[str, ...] | None = None,
 ) -> GroupSplit:
     split, _, _ = _extract_two_groups_arrays(
-        sub, var, var_disp, group, group_disp, listwise_vars=listwise_vars
+        sub,
+        var,
+        sub.display_name(var),
+        group,
+        sub.display_name(group),
+        listwise_vars=list(listwise_vars) if listwise_vars else None,
     )
-    return split
+    return split.model_copy(update={"var_disp": "", "group_disp": ""})
 
 
 def _compute_indep_effect_size(
@@ -1220,25 +1216,24 @@ def _fit_indep_welch_step(
 def _fit_indep_mann_whitney_step(
     sub: jasp.DatasetView,
     var: str,
-    var_disp: str,
     group: str,
-    group_disp: str,
     alternative: Alternative,
     mean_ci_level: float = 0.95,
-    es_ci_level: float = 0.95,
-    listwise_vars: list[str] | None = None,
+    listwise_vars: tuple[str, ...] | None = None,
 ) -> IndepStat:
-    split, x, y = _extract_two_groups_arrays(
-        sub, var, var_disp, group, group_disp, listwise_vars=listwise_vars
+    _, x, y = _extract_two_groups_arrays(
+        sub,
+        var,
+        sub.display_name(var),
+        group,
+        sub.display_name(group),
+        listwise_vars=list(listwise_vars) if listwise_vars else None,
     )
     mw = mann_whitney_two_sample_test(
         x, y, alternative=alternative, ci_level=mean_ci_level, compute_ci=True
     )
     u_stat = float(mw["u_stat"])
     r_rb = float(mw["r_rb"])
-    se_rb, rb_lo, rb_hi = rank_biserial_se_and_ci(
-        r_rb, split.n1, split.n2, es_ci_level, alternative
-    )
     return IndepStat(
         test="Mann-Whitney",
         stat=u_stat,
@@ -1249,9 +1244,9 @@ def _fit_indep_mann_whitney_step(
         ci_lo=mw["ci_lo"],
         ci_hi=mw["ci_hi"],
         cohen_d=r_rb,
-        se_effect=math.tanh(se_rb) if math.isfinite(se_rb) else None,
-        es_ci_lo=rb_lo,
-        es_ci_hi=rb_hi,
+        se_effect=None,
+        es_ci_lo=None,
+        es_ci_hi=None,
         used_conf_level=float(mw["used_conf_level"]),
     )
 
@@ -1260,14 +1255,17 @@ def _fit_indep_mann_whitney_step(
 def _fit_indep_eq_var_step(
     sub: jasp.DatasetView,
     var: str,
-    var_disp: str,
     group: str,
-    group_disp: str,
     test_type: EqualityTestType = "brownForsythe",
-    listwise_vars: list[str] | None = None,
+    listwise_vars: tuple[str, ...] | None = None,
 ) -> dict[str, float]:
     _, x, y = _extract_two_groups_arrays(
-        sub, var, var_disp, group, group_disp, listwise_vars=listwise_vars
+        sub,
+        var,
+        sub.display_name(var),
+        group,
+        sub.display_name(group),
+        listwise_vars=list(listwise_vars) if listwise_vars else None,
     )
     center = "mean" if test_type == "levene" else "median"
     res = stats.levene(x, y, center=center)
@@ -1283,30 +1281,36 @@ def _fit_indep_eq_var_step(
 def _fit_indep_normality_step(
     sub: jasp.DatasetView,
     var: str,
-    var_disp: str,
     group: str,
-    group_disp: str,
-    listwise_vars: list[str] | None = None,
+    listwise_vars: tuple[str, ...] | None = None,
 ) -> list[dict[str, Any]]:
     _, x, y = _extract_two_groups_arrays(
-        sub, var, var_disp, group, group_disp, listwise_vars=listwise_vars
+        sub,
+        var,
+        sub.display_name(var),
+        group,
+        sub.display_name(group),
+        listwise_vars=list(listwise_vars) if listwise_vars else None,
     )
     residuals = np.concatenate([x - float(np.mean(x)), y - float(np.mean(y))])
     w, p = shapiro_wilk_safe(residuals)
-    return [{"var": var_disp, "W": w, "p": p, "n": len(residuals)}]
+    return [{"W": w, "p": p, "n": len(residuals)}]
 
 
 @jasp.step(cache="auto")
 def _compute_group_ranks_step(
     sub: jasp.DatasetView,
     var: str,
-    var_disp: str,
     group: str,
-    group_disp: str,
-    listwise_vars: list[str] | None = None,
+    listwise_vars: tuple[str, ...] | None = None,
 ) -> dict[str, float]:
     _, x, y = _extract_two_groups_arrays(
-        sub, var, var_disp, group, group_disp, listwise_vars=listwise_vars
+        sub,
+        var,
+        sub.display_name(var),
+        group,
+        sub.display_name(group),
+        listwise_vars=list(listwise_vars) if listwise_vars else None,
     )
     ranks = stats.rankdata(np.concatenate([x, y]))
     n1 = len(x)
@@ -1459,7 +1463,7 @@ def independent_samples_tests(
 
     group_disp = display_name(data, opts.group)
     use_listwise = opts.na_action == "listwise" and len(opts.dependent) > 1
-    listwise_vars = list(opts.dependent) if use_listwise else None
+    listwise_vars = tuple(sorted(set(opts.dependent))) if use_listwise else None
     full_sub = data.select([*opts.dependent, opts.group]) if use_listwise else None
 
     main_rows: list[dict[str, Any]] = []
@@ -1472,15 +1476,19 @@ def independent_samples_tests(
     for var in opts.dependent:
         var_disp = display_name(data, var)
         var_sub = full_sub if full_sub is not None else data.select([var, opts.group])
-        split = _extract_group_summary_step(
-            var_sub, var, var_disp, opts.group, group_disp, listwise_vars
+        split_raw = _extract_group_summary_step(
+            var_sub, var, opts.group, listwise_vars
+        )
+        split = split_raw.model_copy(
+            update={"var_disp": var_disp, "group_disp": group_disp}
         )
         splits.append(split)
 
         if opts.normality_test:
             norm_rows.extend(
-                _fit_indep_normality_step(
-                    var_sub, var, var_disp, opts.group, group_disp, listwise_vars
+                {"var": var_disp, **nr}
+                for nr in _fit_indep_normality_step(
+                    var_sub, var, opts.group, listwise_vars
                 )
             )
 
@@ -1489,9 +1497,7 @@ def independent_samples_tests(
             _fit_indep_eq_var_step(
                 var_sub,
                 var,
-                var_disp,
                 opts.group,
-                group_disp,
                 opts.equality_of_variances_type,
                 listwise_vars,
             )
@@ -1505,7 +1511,7 @@ def independent_samples_tests(
         if opts.student:
             tests_to_run.append(
                 _fit_indep_student_step(
-                    split,
+                    split_raw,
                     opts.alternative,
                     opts.effect_size_type,
                     opts.mean_difference_ci_level,
@@ -1515,7 +1521,7 @@ def independent_samples_tests(
         if opts.welch:
             tests_to_run.append(
                 _fit_indep_welch_step(
-                    split,
+                    split_raw,
                     opts.alternative,
                     opts.effect_size_type,
                     opts.mean_difference_ci_level,
@@ -1523,19 +1529,30 @@ def independent_samples_tests(
                 )
             )
         if opts.mann_whitney:
-            tests_to_run.append(
-                _fit_indep_mann_whitney_step(
-                    var_sub,
-                    var,
-                    var_disp,
-                    opts.group,
-                    group_disp,
-                    opts.alternative,
-                    opts.mean_difference_ci_level,
-                    opts.effect_size_ci_level,
-                    listwise_vars,
-                )
+            mw_res = _fit_indep_mann_whitney_step(
+                var_sub,
+                var,
+                opts.group,
+                opts.alternative,
+                opts.mean_difference_ci_level,
+                listwise_vars,
             )
+            if mw_res.cohen_d is not None:
+                se_rb, rb_lo, rb_hi = rank_biserial_se_and_ci(
+                    mw_res.cohen_d,
+                    split.n1,
+                    split.n2,
+                    opts.effect_size_ci_level,
+                    opts.alternative,
+                )
+                mw_res = mw_res.model_copy(
+                    update={
+                        "se_effect": math.tanh(se_rb) if math.isfinite(se_rb) else None,
+                        "es_ci_lo": rb_lo,
+                        "es_ci_hi": rb_hi,
+                    }
+                )
+            tests_to_run.append(mw_res)
 
         for t_res in tests_to_run:
             row_idx = len(main_rows)
@@ -1615,7 +1632,7 @@ def independent_samples_tests(
             }
             if opts.mann_whitney:
                 rk = _compute_group_ranks_step(
-                    var_sub, var, var_disp, opts.group, group_disp, listwise_vars
+                    var_sub, var, opts.group, listwise_vars
                 )
                 row1["mean_rank"] = rk["mean_rank1"]
                 row1["sum_rank"] = rk["sum_rank1"]
@@ -1917,14 +1934,17 @@ def _extract_pair_summary_step(
     sub: jasp.DatasetView,
     v1: str,
     v2: str,
-    v1_disp: str,
-    v2_disp: str,
-    listwise_vars: list[str] | None = None,
+    listwise_vars: tuple[str, ...] | None = None,
 ) -> PairSummary:
     summary, _, _, _ = _extract_pair_arrays(
-        sub, v1, v2, v1_disp, v2_disp, listwise_vars=listwise_vars
+        sub,
+        v1,
+        v2,
+        sub.display_name(v1),
+        sub.display_name(v2),
+        listwise_vars=list(listwise_vars) if listwise_vars else None,
     )
-    return summary
+    return summary.model_copy(update={"v1_disp": "", "v2_disp": ""})
 
 
 @jasp.step(cache="auto")
@@ -1995,15 +2015,17 @@ def _fit_paired_wilcoxon_step(
     sub: jasp.DatasetView,
     v1: str,
     v2: str,
-    v1_disp: str,
-    v2_disp: str,
     alternative: Alternative,
     ci_level: float = 0.95,
-    effect_size_ci_level: float = 0.95,
-    listwise_vars: list[str] | None = None,
+    listwise_vars: tuple[str, ...] | None = None,
 ) -> PairedStat:
     _, x, y, diff = _extract_pair_arrays(
-        sub, v1, v2, v1_disp, v2_disp, listwise_vars=listwise_vars
+        sub,
+        v1,
+        v2,
+        sub.display_name(v1),
+        sub.display_name(v2),
+        listwise_vars=list(listwise_vars) if listwise_vars else None,
     )
     wres = wilcoxon_one_sample_test(
         diff, alternative=alternative, ci_level=ci_level, compute_ci=True
@@ -2025,12 +2047,10 @@ def _fit_paired_wilcoxon_step(
             es_ci_lo=None,
             es_ci_hi=None,
             used_conf_level=ci_level,
+            nd=0,
         )
 
     r_rb = float(wres["r_rb"])
-    se_rb, es_lo, es_hi = rank_biserial_se_and_ci(
-        r_rb, nd, None, effect_size_ci_level, alternative
-    )
     return PairedStat(
         test="Wilcoxon",
         stat=float(wres["v_stat"]),
@@ -2042,10 +2062,11 @@ def _fit_paired_wilcoxon_step(
         ci_lo=wres["ci_lo"],
         ci_hi=wres["ci_hi"],
         effect_size=r_rb,
-        se_effect=math.tanh(se_rb) if math.isfinite(se_rb) else None,
-        es_ci_lo=es_lo,
-        es_ci_hi=es_hi,
+        se_effect=None,
+        es_ci_lo=None,
+        es_ci_hi=None,
         used_conf_level=float(wres["used_conf_level"]),
+        nd=nd,
     )
 
 
@@ -2053,8 +2074,7 @@ def _fit_paired_wilcoxon_step(
 def _extract_paired_marginal_desc_step(
     sub: jasp.DatasetView,
     var: str,
-    disp: str,
-    listwise_vars: list[str] | None = None,
+    listwise_vars: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     raw = sub.to_polars()
     if listwise_vars:
@@ -2071,14 +2091,14 @@ def _extract_paired_marginal_desc_step(
 
     n = len(x)
     if n == 0:
-        return {"var": disp, "n": 0, "mean": float("nan"), "sd": float("nan"), "se": float("nan"), "cv": float("nan")}
+        return {"n": 0, "mean": float("nan"), "sd": float("nan"), "se": float("nan"), "cv": float("nan")}
     mean_v = float(np.mean(x))
     if n == 1:
-        return {"var": disp, "n": 1, "mean": mean_v, "sd": float("nan"), "se": float("nan"), "cv": float("nan")}
+        return {"n": 1, "mean": mean_v, "sd": float("nan"), "se": float("nan"), "cv": float("nan")}
     sd_v = float(np.std(x, ddof=1))
     se_v = sd_v / math.sqrt(n)
     cv_v = (sd_v / mean_v) if mean_v != 0.0 else float("nan")
-    return {"var": disp, "n": n, "mean": mean_v, "sd": sd_v, "se": se_v, "cv": cv_v}
+    return {"n": n, "mean": mean_v, "sd": sd_v, "se": se_v, "cv": cv_v}
 
 
 @jasp.step(cache="auto")
@@ -2086,15 +2106,18 @@ def _test_paired_normality_step(
     sub: jasp.DatasetView,
     v1: str,
     v2: str,
-    v1_disp: str,
-    v2_disp: str,
-    listwise_vars: list[str] | None = None,
+    listwise_vars: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     _, _, _, diff = _extract_pair_arrays(
-        sub, v1, v2, v1_disp, v2_disp, listwise_vars=listwise_vars
+        sub,
+        v1,
+        v2,
+        sub.display_name(v1),
+        sub.display_name(v2),
+        listwise_vars=list(listwise_vars) if listwise_vars else None,
     )
     w, p = shapiro_wilk_safe(diff)
-    return {"v1": v1_disp, "v2": v2_disp, "W": w, "p": p, "n": len(diff)}
+    return {"W": w, "p": p, "n": len(diff)}
 
 
 def _pair_descriptives_chart(summary: PairSummary, ci_level: float) -> Any:
@@ -2226,7 +2249,7 @@ def paired_samples_tests(
         return report
 
     use_listwise = opts.na_action == "listwise" and len(opts.pairs) > 1
-    listwise_vars = all_cols if use_listwise else None
+    listwise_vars = tuple(sorted(set(all_cols))) if use_listwise else None
     full_sub = data.select(all_cols) if use_listwise else None
 
     main_rows: list[dict[str, Any]] = []
@@ -2234,19 +2257,23 @@ def paired_samples_tests(
     desc_rows: list[dict[str, Any]] = []
     desc_seen: set[str] = set()
     summaries: list[PairSummary] = []
+    pair_wilcoxon_confs: list[float] = []
 
     for v1, v2 in opts.pairs:
         v1_disp = display_name(data, v1)
         v2_disp = display_name(data, v2)
         pair_sub = full_sub if full_sub is not None else data.select([v1, v2])
-        summary = _extract_pair_summary_step(pair_sub, v1, v2, v1_disp, v2_disp, listwise_vars)
+        summary_raw = _extract_pair_summary_step(pair_sub, v1, v2, listwise_vars)
+        summary = summary_raw.model_copy(
+            update={"v1_disp": v1_disp, "v2_disp": v2_disp}
+        )
         summaries.append(summary)
 
         tests_out: list[PairedStat] = []
         if opts.student:
             tests_out.append(
                 _fit_paired_student_step(
-                    summary,
+                    summary_raw,
                     opts.alternative,
                     opts.mean_difference_ci_level,
                     opts.effect_size_correction,
@@ -2254,19 +2281,28 @@ def paired_samples_tests(
                 )
             )
         if opts.wilcoxon:
-            tests_out.append(
-                _fit_paired_wilcoxon_step(
-                    pair_sub,
-                    v1,
-                    v2,
-                    v1_disp,
-                    v2_disp,
-                    opts.alternative,
-                    opts.mean_difference_ci_level,
-                    opts.effect_size_ci_level,
-                    listwise_vars,
-                )
+            w_res = _fit_paired_wilcoxon_step(
+                pair_sub,
+                v1,
+                v2,
+                opts.alternative,
+                opts.mean_difference_ci_level,
+                listwise_vars,
             )
+            if w_res.used_conf_level is not None:
+                pair_wilcoxon_confs.append(float(w_res.used_conf_level))
+            if w_res.nd and w_res.effect_size is not None:
+                se_rb, es_lo, es_hi = rank_biserial_se_and_ci(
+                    w_res.effect_size, w_res.nd, None, opts.effect_size_ci_level, opts.alternative
+                )
+                w_res = w_res.model_copy(
+                    update={
+                        "se_effect": math.tanh(se_rb) if math.isfinite(se_rb) else None,
+                        "es_ci_lo": es_lo,
+                        "es_ci_hi": es_hi,
+                    }
+                )
+            tests_out.append(w_res)
 
         for res in tests_out:
             row: dict[str, Any] = {
@@ -2300,7 +2336,7 @@ def paired_samples_tests(
 
         if opts.normality_test:
             norm_rows.append(
-                _test_paired_normality_step(pair_sub, v1, v2, v1_disp, v2_disp, listwise_vars)
+                {"v1": v1_disp, "v2": v2_disp, **_test_paired_normality_step(pair_sub, v1, v2, listwise_vars)}
             )
 
     if opts.descriptives:
@@ -2310,7 +2346,7 @@ def paired_samples_tests(
                 m_disp = display_name(data, m_raw)
                 m_sub = full_sub if full_sub is not None else data.select([m_raw])
                 desc_rows.append(
-                    _extract_paired_marginal_desc_step(m_sub, m_raw, m_disp, listwise_vars)
+                    {"var": m_disp, **_extract_paired_marginal_desc_step(m_sub, m_raw, listwise_vars)}
                 )
 
     footnotes: list[jasp.Footnote] = []
@@ -2345,22 +2381,9 @@ def paired_samples_tests(
     if opts.wilcoxon and opts.mean_difference and opts.mean_difference_ci:
         pair_used_confs = sorted(
             {
-                round(float(u_c), 6)
-                for v1, v2 in opts.pairs
-                for u_c in [
-                    _fit_paired_wilcoxon_step(
-                        full_sub if full_sub is not None else data.select([v1, v2]),
-                        v1,
-                        v2,
-                        display_name(data, v1),
-                        display_name(data, v2),
-                        opts.alternative,
-                        opts.mean_difference_ci_level,
-                        opts.effect_size_ci_level,
-                        listwise_vars,
-                    ).used_conf_level
-                ]
-                if u_c is not None and float(u_c) < opts.mean_difference_ci_level - 1e-6
+                round(u_c, 6)
+                for u_c in pair_wilcoxon_confs
+                if u_c < opts.mean_difference_ci_level - 1e-6
             }
         )
         for uc_idx, uc_val in enumerate(pair_used_confs, start=1):

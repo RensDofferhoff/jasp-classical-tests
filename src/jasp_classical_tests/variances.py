@@ -462,15 +462,14 @@ def _sv_compute_test_step(
     }
 
 
-@jasp.step(cache="auto")
-def _sv_compute_ci_raw_step(
+def _sv_compute_ci_raw_impl(
     sub: jasp.DatasetView,
     col: str,
     method: Literal["chiSquare", "bonett", "bootstrap"],
     conf_level: float,
     alternative: Alternative,
-    bootstrap_samples: int,
-    seed: int,
+    bootstrap_samples: int | None,
+    seed: int | None,
 ) -> tuple[float, float]:
     df = sub.to_polars()
     x = series_to_numeric(df.get_column(col))
@@ -483,19 +482,45 @@ def _sv_compute_ci_raw_step(
         method=method,
         conf_level=conf_level,
         alternative=alternative,
-        bootstrap_samples=bootstrap_samples,
-        seed=seed,
+        bootstrap_samples=(bootstrap_samples if bootstrap_samples is not None else 1000),
+        seed=(seed if seed is not None else 1),
     )
 
 
 @jasp.step(cache="auto")
-def _sv_normality_step(sub: jasp.DatasetView, col: str, disp: str) -> dict[str, Any]:
+def _sv_compute_ci_raw_step(
+    sub: jasp.DatasetView,
+    col: str,
+    method: Literal["chiSquare", "bonett", "bootstrap"],
+    conf_level: float,
+    alternative: Alternative,
+) -> tuple[float, float]:
+    return _sv_compute_ci_raw_impl(sub, col, method, conf_level, alternative, None, None)
+
+
+@jasp.step(cache="always")
+def _sv_compute_ci_boot_step(
+    sub: jasp.DatasetView,
+    col: str,
+    conf_level: float,
+    alternative: Alternative,
+    bootstrap_samples: int,
+    seed: int,
+) -> tuple[float, float]:
+    return _sv_compute_ci_raw_impl(
+        sub, col, "bootstrap", conf_level, alternative, bootstrap_samples, seed
+    )
+
+
+@jasp.step(cache="auto")
+def _sv_normality_step(sub: jasp.DatasetView, col: str) -> dict[str, Any]:
     df = sub.to_polars()
     x = series_to_numeric(df.get_column(col))
     x = x[np.isfinite(x)]
     w, p = shapiro_wilk_safe(x - float(np.mean(x)) if len(x) > 0 else x)
     return {
-        "row": {"varName": disp, "W": w, "pValue": p},
+        "W": w,
+        "pValue": p,
         "out_of_range": len(x) < 3 or len(x) > 5000,
     }
 
@@ -595,15 +620,34 @@ def single_variance(data: jasp.Dataset, opts: SingleVarianceOptions) -> jasp.Rep
 
         if want_ci:
             if opts.input_type == "rawData":
-                ci_lo, ci_hi = _sv_compute_ci_raw_step(
-                    entry["sub"],
-                    entry["col"],
-                    opts.ci_method,
-                    opts.conf_level,
-                    opts.alternative,
-                    opts.bootstrap_samples,
-                    eff_seed,
-                )
+                if opts.ci_method == "bootstrap":
+                    if opts.set_seed:
+                        ci_lo, ci_hi = _sv_compute_ci_boot_step(
+                            entry["sub"],
+                            entry["col"],
+                            opts.conf_level,
+                            opts.alternative,
+                            opts.bootstrap_samples,
+                            eff_seed,
+                        )
+                    else:
+                        ci_lo, ci_hi = _sv_compute_ci_raw_impl(
+                            entry["sub"],
+                            entry["col"],
+                            "bootstrap",
+                            opts.conf_level,
+                            opts.alternative,
+                            opts.bootstrap_samples,
+                            1,
+                        )
+                else:
+                    ci_lo, ci_hi = _sv_compute_ci_raw_step(
+                        entry["sub"],
+                        entry["col"],
+                        opts.ci_method,
+                        opts.conf_level,
+                        opts.alternative,
+                    )
             else:
                 ci_lo, ci_hi = _chi_square_variance_ci(
                     entry["variance"], entry["n"] - 1, opts.conf_level, opts.alternative
@@ -644,8 +688,11 @@ def single_variance(data: jasp.Dataset, opts: SingleVarianceOptions) -> jasp.Rep
 
     if opts.input_type == "rawData" and (opts.normality_test or opts.qq_plot):
         if opts.normality_test:
-            norm_res = [_sv_normality_step(e["sub"], e["col"], e["disp"]) for e in entries]
-            norm_rows = [r["row"] for r in norm_res]
+            norm_res = [_sv_normality_step(e["sub"], e["col"]) for e in entries]
+            norm_rows = [
+                {"varName": e["disp"], "W": r["W"], "pValue": r["pValue"]}
+                for e, r in zip(entries, norm_res)
+            ]
             norm_fns = ["Significant results suggest a deviation from normality."]
             if any(r["out_of_range"] for r in norm_res):
                 norm_fns.append(
@@ -925,52 +972,83 @@ def _mv_group_stats_raw_step(
     return out
 
 
-@jasp.step(cache="auto")
-def _mv_group_cis_raw_step(
+def _mv_group_ci_raw_impl(
     sub: jasp.DatasetView,
     dep_col: str,
     factor_col: str,
+    group_level: str,
     ci_method: Literal["chiSquare", "bonett", "bootstrap"],
+    conf_level: float,
+    bootstrap_samples: int | None,
+    seed: int | None,
+) -> tuple[float, float]:
+    levels, groups = _extract_mv_raw_groups(sub, dep_col, factor_col)
+    try:
+        idx = levels.index(group_level)
+    except ValueError:
+        return (float("nan"), float("nan"))
+    g = groups[idx]
+    if len(g) < 2:
+        return (float("nan"), float("nan"))
+    return _compute_var_ci_dispatch(
+        x=g,
+        variance=float(np.var(g, ddof=1)),
+        n=len(g),
+        method=ci_method,
+        conf_level=conf_level,
+        alternative="two-sided",
+        bootstrap_samples=(bootstrap_samples if bootstrap_samples is not None else 1000),
+        seed=(seed if seed is not None else 1),
+    )
+
+
+@jasp.step(cache="auto")
+def _mv_group_ci_raw_step(
+    sub: jasp.DatasetView,
+    dep_col: str,
+    factor_col: str,
+    group_level: str,
+    ci_method: Literal["chiSquare", "bonett", "bootstrap"],
+    conf_level: float,
+) -> tuple[float, float]:
+    return _mv_group_ci_raw_impl(
+        sub, dep_col, factor_col, group_level, ci_method, conf_level, None, None
+    )
+
+
+@jasp.step(cache="always")
+def _mv_group_ci_boot_step(
+    sub: jasp.DatasetView,
+    dep_col: str,
+    factor_col: str,
+    group_level: str,
     conf_level: float,
     bootstrap_samples: int,
     seed: int,
-) -> dict[str, tuple[float, float]]:
-    levels, groups = _extract_mv_raw_groups(sub, dep_col, factor_col)
-    out: dict[str, tuple[float, float]] = {}
-    for lv, g in zip(levels, groups):
-        if len(g) < 2:
-            out[lv] = (float("nan"), float("nan"))
-        else:
-            out[lv] = _compute_var_ci_dispatch(
-                x=g,
-                variance=float(np.var(g, ddof=1)),
-                n=len(g),
-                method=ci_method,
-                conf_level=conf_level,
-                alternative="two-sided",
-                bootstrap_samples=bootstrap_samples,
-                seed=seed,
-            )
-    return out
+) -> tuple[float, float]:
+    return _mv_group_ci_raw_impl(
+        sub,
+        dep_col,
+        factor_col,
+        group_level,
+        "bootstrap",
+        conf_level,
+        bootstrap_samples,
+        seed,
+    )
 
 
 @jasp.step(cache="auto")
-def _mv_tests_raw_step(
+def _mv_single_test_raw_step(
     sub: jasp.DatasetView,
     dep_col: str,
-    dep_disp: str,
     factor_col: str,
-    want_f: bool,
-    want_levene: bool,
-    want_bartlett: bool,
-    want_bonett: bool,
+    test_kind: Literal["f", "levene", "bartlett", "bonett"],
 ) -> dict[str, Any]:
     levels, groups = _extract_mv_raw_groups(sub, dep_col, factor_col)
     k = len(levels)
-    rows: list[dict[str, Any]] = []
-    notes: list[str] = []
 
-    if want_f:
+    if test_kind == "f":
         if k == 2:
             f_stat, df1, df2, p_val = _ftest_from_summaries(
                 len(groups[0]),
@@ -978,97 +1056,86 @@ def _mv_tests_raw_step(
                 len(groups[1]),
                 float(np.var(groups[1], ddof=1)),
             )
-            rows.append(
-                {
-                    "var": dep_disp,
-                    "test": "F",
-                    "stat": f_stat,
-                    "df1": df1,
-                    "df2": df2,
-                    "p": p_val,
-                }
-            )
-        else:
-            notes.append("F-test is only available for 2 groups.")
+            return {
+                "row": {"test": "F", "stat": f_stat, "df1": df1, "df2": df2, "p": p_val},
+                "note": None,
+            }
+        return {"row": None, "note": "F-test is only available for 2 groups."}
 
-    if want_levene:
+    if test_kind == "levene":
         res_lev = stats.levene(*groups, center="median")
         n_tot = sum(len(g) for g in groups)
-        rows.append(
-            {
-                "var": dep_disp,
+        return {
+            "row": {
                 "test": "Levene's",
                 "stat": float(res_lev.statistic),
                 "df1": int(k - 1),
                 "df2": int(n_tot - k),
                 "p": float(res_lev.pvalue),
-            }
-        )
+            },
+            "note": None,
+        }
 
-    if want_bartlett:
+    if test_kind == "bartlett":
         b_stat, b_df, b_p = _bartlett_from_summaries(
             [len(g) for g in groups], [float(np.var(g, ddof=1)) for g in groups]
         )
-        rows.append(
-            {
-                "var": dep_disp,
+        return {
+            "row": {
                 "test": "Bartlett's",
                 "stat": b_stat,
                 "df1": b_df,
                 "df2": None,
                 "p": b_p,
-            }
-        )
+            },
+            "note": None,
+        }
 
-    if want_bonett:
-        res_bon = _bonett_test(groups, dep_disp)
-        if res_bon["error"]:
-            notes.append(res_bon["error"])
-        else:
-            rows.append(
-                {
-                    "var": dep_disp,
-                    "test": "Bonett's",
-                    "stat": res_bon["stat"],
-                    "df1": res_bon["df1"],
-                    "df2": res_bon["df2"],
-                    "p": res_bon["p"],
-                }
-            )
-
-    return {"rows": rows, "notes": notes}
+    res_bon = _bonett_test(groups, "")
+    if res_bon["error"]:
+        return {"row": None, "note_kind": "bonett_error", "note": None}
+    return {
+        "row": {
+            "test": "Bonett's",
+            "stat": res_bon["stat"],
+            "df1": res_bon["df1"],
+            "df2": res_bon["df2"],
+            "p": res_bon["p"],
+        },
+        "note": None,
+    }
 
 
 @jasp.step(cache="auto")
 def _mv_ratio_raw_step(
     sub: jasp.DatasetView,
     dep_col: str,
-    dep_disp: str,
     factor_col: str,
     method: Literal["fTest", "bonett"],
     conf_level: float,
 ) -> dict[str, Any]:
     levels, groups = _extract_mv_raw_groups(sub, dep_col, factor_col)
     if len(levels) != 2:
-        return {"row": None, "levels": levels, "note": "Variance ratio confidence interval is only available for 2 groups."}
+        return {"row": None, "levels": levels, "note": "Variance ratio confidence interval is only available for 2 groups.", "note_var_prefixed": False}
     y1, y2 = groups[0], groups[1]
     if len(y1) < 2 or len(y2) < 2 or np.var(y1, ddof=1) <= 0.0 or np.var(y2, ddof=1) <= 0.0:
-        return {"row": None, "levels": levels, "note": f"Warning: {dep_disp}: insufficient data to compute the variance ratio."}
+        return {"row": None, "levels": levels, "note": "insufficient data to compute the variance ratio.", "note_var_prefixed": True}
 
     ratio = float(np.var(y1, ddof=1) / np.var(y2, ddof=1))
     if method == "bonett":
         lo, hi, err = _bonett_ratio_ci(y1, y2, conf_level)
         if err:
-            return {"row": None, "levels": levels, "note": f"Warning: {dep_disp}: {err}"}
+            return {"row": None, "levels": levels, "note": err, "note_var_prefixed": True}
     else:
         df1, df2 = len(y1) - 1, len(y2) - 1
         alpha = 1.0 - conf_level
         lo = ratio / float(stats.f.ppf(1.0 - alpha / 2.0, df1, df2))
         hi = ratio / float(stats.f.ppf(alpha / 2.0, df1, df2))
     return {
-        "row": {"var": dep_disp, "ratio": ratio, "lower": lo, "upper": hi},
+        "row": {"ratio": ratio, "lower": lo, "upper": hi},
         "levels": levels,
         "note": None,
+        "note_var_prefixed": False,
     }
 
 
@@ -1105,7 +1172,7 @@ def _mv_summarized_tests_step(
 
 @jasp.step(cache="auto")
 def _mv_normality_raw_step(
-    sub: jasp.DatasetView, dep_col: str, dep_disp: str, factor_col: str
+    sub: jasp.DatasetView, dep_col: str, factor_col: str
 ) -> dict[str, Any]:
     levels, groups = _extract_mv_raw_groups(sub, dep_col, factor_col)
     rows: list[dict[str, Any]] = []
@@ -1113,14 +1180,14 @@ def _mv_normality_raw_step(
     large_hit = False
     for lv, g in zip(levels, groups):
         if len(g) < 3:
-            rows.append({"varName": dep_disp, "group": lv, "W": None, "pValue": None})
+            rows.append({"group": lv, "W": None, "pValue": None})
             small_hit = True
         elif len(g) > 5000:
-            rows.append({"varName": dep_disp, "group": lv, "W": float("nan"), "pValue": float("nan")})
+            rows.append({"group": lv, "W": float("nan"), "pValue": float("nan")})
             large_hit = True
         else:
             w, p = shapiro_wilk_safe(g)
-            rows.append({"varName": dep_disp, "group": lv, "W": w, "pValue": p})
+            rows.append({"group": lv, "W": w, "pValue": p})
     return {"rows": rows, "small_hit": small_hit, "large_hit": large_hit}
 
 
@@ -1173,25 +1240,32 @@ def multiple_variances(
         main_rows: list[dict[str, Any]] = []
         main_notes: list[str] = []
         f_note_added = False
+        enabled_tests: list[Literal["f", "levene", "bartlett", "bonett"]] = []
+        if opts.f_test:
+            enabled_tests.append("f")
+        if opts.levene_test:
+            enabled_tests.append("levene")
+        if opts.bartlett_test:
+            enabled_tests.append("bartlett")
+        if opts.bonett_test:
+            enabled_tests.append("bonett")
         for e in dep_entries:
-            res = _mv_tests_raw_step(
-                e["sub"],
-                e["col"],
-                e["disp"],
-                opts.factor,
-                opts.f_test,
-                opts.levene_test,
-                opts.bartlett_test,
-                opts.bonett_test,
-            )
-            main_rows.extend(res["rows"])
-            for n_txt in res["notes"]:
-                if n_txt == "F-test is only available for 2 groups.":
-                    if not f_note_added:
+            for tk in enabled_tests:
+                res = _mv_single_test_raw_step(e["sub"], e["col"], opts.factor, tk)
+                if res["row"] is not None:
+                    main_rows.append({"var": e["disp"], **res["row"]})
+                if res.get("note_kind") == "bonett_error":
+                    main_notes.append(
+                        f"Bonett's test could not be computed for variable {e['disp']}."
+                    )
+                elif res.get("note"):
+                    n_txt = str(res["note"])
+                    if n_txt == "F-test is only available for 2 groups.":
+                        if not f_note_added:
+                            main_notes.append(n_txt)
+                            f_note_added = True
+                    else:
                         main_notes.append(n_txt)
-                        f_note_added = True
-                else:
-                    main_notes.append(n_txt)
         report.table(
             "outputTable",
             "Test for Equality of Variances",
@@ -1202,17 +1276,46 @@ def multiple_variances(
 
         want_ci = opts.variance_ci or opts.sd_ci
         ci_cache: dict[str, dict[str, tuple[float, float]]] = {}
+        gstats_cache: dict[str, list[dict[str, Any]]] = {}
         if (opts.descriptives and want_ci) or opts.var_estimate_plot:
             for e in dep_entries:
-                ci_cache[e["col"]] = _mv_group_cis_raw_step(
-                    e["sub"],
-                    e["col"],
-                    opts.factor,
-                    opts.ci_method,
-                    opts.conf_level,
-                    opts.bootstrap_samples,
-                    eff_seed,
-                )
+                gstats = _mv_group_stats_raw_step(e["sub"], e["col"], opts.factor)
+                gstats_cache[e["col"]] = gstats
+                col_cis: dict[str, tuple[float, float]] = {}
+                for gs in gstats:
+                    lv = str(gs["group"])
+                    if opts.ci_method == "bootstrap":
+                        if opts.set_seed:
+                            col_cis[lv] = _mv_group_ci_boot_step(
+                                e["sub"],
+                                e["col"],
+                                opts.factor,
+                                lv,
+                                opts.conf_level,
+                                opts.bootstrap_samples,
+                                eff_seed,
+                            )
+                        else:
+                            col_cis[lv] = _mv_group_ci_raw_impl(
+                                e["sub"],
+                                e["col"],
+                                opts.factor,
+                                lv,
+                                "bootstrap",
+                                opts.conf_level,
+                                opts.bootstrap_samples,
+                                1,
+                            )
+                    else:
+                        col_cis[lv] = _mv_group_ci_raw_step(
+                            e["sub"],
+                            e["col"],
+                            opts.factor,
+                            lv,
+                            opts.ci_method,
+                            opts.conf_level,
+                        )
+                ci_cache[e["col"]] = col_cis
 
         # 2. Descriptives table
         if opts.descriptives:
@@ -1244,7 +1347,9 @@ def multiple_variances(
             d_rows: list[dict[str, Any]] = []
             min_n = 10**9
             for e in dep_entries:
-                gstats = _mv_group_stats_raw_step(e["sub"], e["col"], opts.factor)
+                gstats = gstats_cache.get(e["col"]) or _mv_group_stats_raw_step(
+                    e["sub"], e["col"], opts.factor
+                )
                 cis = ci_cache.get(e["col"], {})
                 for gs in gstats:
                     min_n = min(min_n, gs["n"])
@@ -1305,16 +1410,19 @@ def multiple_variances(
                 rr = _mv_ratio_raw_step(
                     e["sub"],
                     e["col"],
-                    e["disp"],
                     opts.factor,
                     opts.ratio_ci_method,
                     opts.conf_level,
                 )
                 lvls_seen = rr["levels"]
                 if rr["note"]:
-                    r_fns.append(rr["note"])
+                    r_fns.append(
+                        f"Warning: {e['disp']}: {rr['note']}"
+                        if rr.get("note_var_prefixed")
+                        else rr["note"]
+                    )
                 if rr["row"] is not None:
-                    r_rows.append(rr["row"])
+                    r_rows.append({"var": e["disp"], **rr["row"]})
             if lvls_seen and len(lvls_seen) == 2 and r_rows:
                 r_fns.append(
                     f"Variance ratio: Group {lvls_seen[0]} / Group {lvls_seen[1]}."
@@ -1373,7 +1481,6 @@ def multiple_variances(
                 rr = _mv_ratio_raw_step(
                     e["sub"],
                     e["col"],
-                    e["disp"],
                     opts.factor,
                     opts.ratio_ci_method,
                     opts.conf_level,
@@ -1405,7 +1512,9 @@ def multiple_variances(
 
         if opts.var_estimate_plot:
             for e in dep_entries:
-                gstats = _mv_group_stats_raw_step(e["sub"], e["col"], opts.factor)
+                gstats = gstats_cache.get(e["col"]) or _mv_group_stats_raw_step(
+                    e["sub"], e["col"], opts.factor
+                )
                 cis = ci_cache.get(e["col"], {})
                 lbls: list[str] = []
                 ests: list[float] = []
@@ -1490,8 +1599,8 @@ def multiple_variances(
             small_hit = False
             large_hit = False
             for e in dep_entries:
-                nr = _mv_normality_raw_step(e["sub"], e["col"], e["disp"], opts.factor)
-                n_rows.extend(nr["rows"])
+                nr = _mv_normality_raw_step(e["sub"], e["col"], opts.factor)
+                n_rows.extend({"varName": e["disp"], **r} for r in nr["rows"])
                 small_hit = small_hit or nr["small_hit"]
                 large_hit = large_hit or nr["large_hit"]
             n_fns = ["Normality is tested within each group. Significant results suggest a deviation from normality."]
