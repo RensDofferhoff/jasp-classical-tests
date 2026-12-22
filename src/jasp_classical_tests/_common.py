@@ -13,8 +13,19 @@ from scipy import optimize, stats
 
 import jasp
 import jasp_graphs as jg
+from jasp_graphs import gaussian_kde
+from jasp_stats import (
+    Alternative,
+    cohen_d_se_approx,
+    hedges_j,
+    noncentral_t_ci_for_d,
+    rank_biserial_se_and_ci,
+    shapiro_wilk_safe,
+    t_ci,
+    vovk_sellke_mpr,
+    z_ci,
+)
 
-Alternative = Literal["two-sided", "greater", "less"]
 _CLEAN_ID_RE = re.compile(r"[^A-Za-z0-9_\-]+")
 
 
@@ -334,180 +345,9 @@ def load_indexed_frame(
 
 
 # ── Classical Statistical Helpers ─────────────────────────────────────────────
-
-
-def vovk_sellke_mpr(p: float) -> float:
-    """Vovk-Sellke Maximum p-Ratio: 1 / (-e * p * ln(p)) for p < 1/e, else 1.0."""
-    if not math.isfinite(p) or p < 0.0:
-        return float("nan")
-    if p <= 0.0:
-        return float("inf")
-    if p >= 1.0 / math.e:
-        return 1.0
-    return 1.0 / (-math.e * p * math.log(p))
-
-
-def shapiro_wilk_safe(x: np.ndarray) -> tuple[float, float]:
-    """Shapiro-Wilk normality test returning `(W, p)` safely (requires 3 <= n <= 5000)."""
-    x_fin = x[np.isfinite(x)]
-    if len(x_fin) < 3 or len(x_fin) > 5000 or float(np.std(x_fin, ddof=1)) == 0.0:
-        return (float("nan"), float("nan"))
-    res = stats.shapiro(x_fin)
-    return (float(res.statistic), float(res.pvalue))
-
-
-def t_ci(
-    est: float,
-    se: float,
-    df: float,
-    ci_level: float,
-    alternative: Alternative = "two-sided",
-) -> tuple[float | None, float | None]:
-    if not (math.isfinite(est) and math.isfinite(se) and math.isfinite(df) and df > 0):
-        return (None, None)
-    alpha = 1.0 - ci_level
-    if alternative == "greater":
-        crit = float(stats.t.ppf(1.0 - alpha, df=df))
-        return (est - crit * se, float("inf"))
-    if alternative == "less":
-        crit = float(stats.t.ppf(1.0 - alpha, df=df))
-        return (float("-inf"), est + crit * se)
-    crit = float(stats.t.ppf(1.0 - alpha / 2.0, df=df))
-    return (est - crit * se, est + crit * se)
-
-
-def z_ci(
-    est: float,
-    se: float,
-    ci_level: float,
-    alternative: Alternative = "two-sided",
-) -> tuple[float | None, float | None]:
-    if not (math.isfinite(est) and math.isfinite(se)):
-        return (None, None)
-    alpha = 1.0 - ci_level
-    if alternative == "greater":
-        crit = float(stats.norm.ppf(1.0 - alpha))
-        return (est - crit * se, float("inf"))
-    if alternative == "less":
-        crit = float(stats.norm.ppf(1.0 - alpha))
-        return (float("-inf"), est + crit * se)
-    crit = float(stats.norm.ppf(1.0 - alpha / 2.0))
-    return (est - crit * se, est + crit * se)
-
-
-def hedges_j(df: float) -> float:
-    """Exact Hedges' g small-sample bias correction factor J(df)."""
-    if not math.isfinite(df) or df <= 1.0:
-        return 1.0
-    if df > 300.0:
-        return 1.0 - 3.0 / (4.0 * df - 1.0)
-    return math.exp(
-        math.lgamma(df / 2.0) - 0.5 * math.log(df / 2.0) - math.lgamma((df - 1.0) / 2.0)
-    )
-
-
-def noncentral_t_ci_for_d(
-    t_stat: float,
-    df: float,
-    scale_factor: float,
-    ci_level: float,
-    alternative: Alternative = "two-sided",
-) -> tuple[float | None, float | None]:
-    """Exact noncentral-t CI for standardized effect size `d = t_stat * scale_factor`."""
-    if not (math.isfinite(t_stat) and math.isfinite(df) and df > 0 and scale_factor > 0):
-        return (None, None)
-
-    alpha = 1.0 - ci_level
-    if alternative == "greater":
-        p_lo, p_hi = 1.0 - alpha, None
-    elif alternative == "less":
-        p_lo, p_hi = None, alpha
-    else:
-        p_lo, p_hi = 1.0 - alpha / 2.0, alpha / 2.0
-
-    def _solve_ncp(target_cdf: float) -> float | None:
-        f0 = float(stats.nct.cdf(t_stat, df=df, nc=t_stat)) - target_cdf
-        if not math.isfinite(f0):
-            return None
-        if abs(f0) < 1e-12:
-            return float(t_stat)
-
-        direction = 1.0 if f0 > 0.0 else -1.0
-        a = float(t_stat)
-        fa = f0
-        step = max(0.5, 0.25 * abs(t_stat))
-        for _ in range(48):
-            cand = a + direction * step
-            fc = float(stats.nct.cdf(t_stat, df=df, nc=cand)) - target_cdf
-            if not math.isfinite(fc):
-                step *= 0.5
-                if step < 1e-9:
-                    return None
-                continue
-            if fa * fc <= 0.0:
-                lo_b, hi_b = (a, cand) if a < cand else (cand, a)
-                try:
-                    return float(
-                        optimize.brentq(
-                            lambda nc: float(stats.nct.cdf(t_stat, df=df, nc=nc)) - target_cdf,
-                            lo_b,
-                            hi_b,
-                            xtol=1e-9,
-                            maxiter=200,
-                        )
-                    )
-                except ValueError:
-                    return None
-            a, fa = cand, fc
-            step *= 2.0
-        return None
-
-    nc_lo = _solve_ncp(p_lo) if p_lo is not None else float("-inf")
-    nc_hi = _solve_ncp(p_hi) if p_hi is not None else float("inf")
-    d_lo = (nc_lo * scale_factor) if nc_lo is not None else None
-    d_hi = (nc_hi * scale_factor) if nc_hi is not None else None
-    return (d_lo, d_hi)
-
-
-def cohen_d_se_approx(d: float, n1: int, n2: int | None = None) -> float:
-    """Asymptotic standard error of Cohen's d (Hedges & Olkin 1985)."""
-    if not math.isfinite(d):
-        return float("nan")
-    if n2 is None:
-        return math.sqrt(1.0 / n1 + (d * d) / (2.0 * n1))
-    return math.sqrt((n1 + n2) / (n1 * n2) + (d * d) / (2.0 * (n1 + n2)))
-
-
-def rank_biserial_se_and_ci(
-    r_rb: float,
-    n1: int,
-    n2: int | None,
-    ci_level: float,
-    alternative: Alternative = "two-sided",
-) -> tuple[float, float | None, float | None]:
-    """SE and Fisher-z CI for rank-biserial correlation."""
-    if not math.isfinite(r_rb):
-        return (float("nan"), None, None)
-    if n2 is None:
-        se = math.sqrt((2.0 * n1**3 + 3.0 * n1**2 + n1) / 6.0) / (n1 * (n1 + 1.0) / 2.0)
-    else:
-        se = math.sqrt((n1 + n2 + 1.0) / (3.0 * n1 * n2))
-
-    if r_rb >= 1.0:
-        z_r = float("inf")
-    elif r_rb <= -1.0:
-        z_r = float("-inf")
-    else:
-        z_r = math.atanh(r_rb)
-    alpha = 1.0 - ci_level
-    if alternative == "greater":
-        z_crit = float(stats.norm.ppf(1.0 - alpha))
-        return (se, math.tanh(z_r - z_crit * se), float("inf"))
-    if alternative == "less":
-        z_crit = float(stats.norm.ppf(1.0 - alpha))
-        return (se, float("-inf"), math.tanh(z_r + z_crit * se))
-    z_crit = float(stats.norm.ppf(1.0 - alpha / 2.0))
-    return (se, math.tanh(z_r - z_crit * se), math.tanh(z_r + z_crit * se))
+# Shared R-parity helpers (`vovk_sellke_mpr`, `shapiro_wilk_safe`, `t_ci`, `z_ci`,
+# `hedges_j`, `noncentral_t_ci_for_d`, `cohen_d_se_approx`, `rank_biserial_se_and_ci`)
+# are imported from `jasp_stats` above; `gaussian_kde` is imported from `jasp_graphs`.
 
 
 def _signrank_exact_dist(weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -1263,19 +1103,6 @@ def clopper_pearson_ci(
     res = stats.binomtest(k=int(k), n=int(n), p=0.5, alternative=alternative)
     ci = res.proportion_ci(confidence_level=float(ci_level), method="exact")
     return (float(ci.low), float(ci.high))
-
-
-def gaussian_kde(vals: np.ndarray, grid: np.ndarray) -> np.ndarray:
-    """Silverman-rule Gaussian KDE using pure NumPy."""
-    n = len(vals)
-    if n < 2:
-        return np.zeros_like(grid)
-    sd = float(np.std(vals, ddof=1))
-    iqr = float(np.subtract(*np.percentile(vals, [75, 25])))
-    sigma = min(sd, iqr / 1.34) if (sd > 0 and iqr > 0) else max(sd, 1e-6)
-    bw = max(0.9 * sigma * (n ** (-0.2)), 1e-6)
-    diff = (grid[:, None] - vals[None, :]) / bw
-    return np.mean(np.exp(-0.5 * diff * diff), axis=1) / (bw * math.sqrt(2.0 * math.pi))
 
 
 # ── Shared Theme-Free Vega-Lite v6 Plot Builders ──────────────────────────────

@@ -1207,66 +1207,16 @@ def _partial_corr_one(
 
 @jasp.step(cache="auto")
 def _multivariate_shapiro(mat: np.ndarray) -> tuple[float, float]:
-    mat = mat[np.all(np.isfinite(mat), axis=1)]
-    n, p = mat.shape
-    if n < 12 or n > 5000 or p < 1:
-        return (float("nan"), float("nan"))
-    s_mat = np.atleast_2d(np.cov(mat, rowvar=False))
-    try:
-        evals, evecs = np.linalg.eigh(s_mat)
-        if np.any(evals <= 1e-12):
-            return (float("nan"), float("nan"))
-        s_inv_sqrt = (evecs / np.sqrt(evals)) @ evecs.T
-        z_mat = (mat - np.mean(mat, axis=0)) @ s_inv_sqrt
-    except np.linalg.LinAlgError:
-        return (float("nan"), float("nan"))
-    ws = [float(stats.shapiro(z_mat[:, j]).statistic) for j in range(p)]
-    ln_n = math.log(n)
-    mu = -1.5861 - 0.31082 * ln_n - 0.083751 * ln_n**2 + 0.0038915 * ln_n**3
-    sd = math.exp(-0.4803 - 0.082676 * ln_n + 0.0030302 * ln_n**2)
-    s2 = sd * sd
-    sigma2 = math.log((p - 1.0 + math.exp(s2)) / p)
-    mu1 = mu + s2 / 2.0 - sigma2 / 2.0
-    w_star = float(np.mean(ws))
-    p_val = float(
-        stats.norm.sf(math.log(max(1.0 - w_star, 1e-12)), loc=mu1, scale=math.sqrt(sigma2))
-    )
-    return (w_star, p_val)
+    from jasp_stats import multivariate_shapiro
+
+    return multivariate_shapiro(mat)
 
 
 @jasp.step(cache="auto")
 def _royston_test(mat: np.ndarray) -> tuple[float, float]:
-    mat = mat[np.all(np.isfinite(mat), axis=1)]
-    n, p = mat.shape
-    if n < 4 or n > 2000 or p < 2:
-        return (float("nan"), float("nan"))
-    z = np.zeros(p, dtype=np.float64)
-    for j in range(p):
-        col = mat[:, j]
-        if float(np.std(col, ddof=1)) <= 0.0:
-            return (float("nan"), float("nan"))
-        w = float(stats.shapiro(col).statistic)
-        if n <= 11:
-            g = -2.273 + 0.459 * n
-            mu = 0.5440 - 0.39978 * n + 0.025054 * n**2 - 0.0006714 * n**3
-            sd_w = math.exp(1.3822 - 0.77857 * n + 0.062767 * n**2 - 0.0020322 * n**3)
-            y = -math.log(max(g - math.log(max(1.0 - w, 1e-12)), 1e-12))
-        else:
-            ln = math.log(n)
-            mu = -1.5861 - 0.31082 * ln - 0.083751 * ln**2 + 0.0038915 * ln**3
-            sd_w = math.exp(-0.4803 - 0.082676 * ln + 0.0030302 * ln**2)
-            y = math.log(max(1.0 - w, 1e-12))
-        z[j] = (y - mu) / sd_w
+    from jasp_stats import royston_test
 
-    r_val = stats.norm.ppf(stats.norm.cdf(-z) / 2.0) ** 2
-    u = 0.715
-    v = 0.21364 + 0.015124 * (math.log(n)) ** 2 - 0.0018034 * (math.log(n)) ** 3
-    r_mat = np.abs(np.corrcoef(mat, rowvar=False))
-    nc = (r_mat**5) * (1.0 - (u / v) * (1.0 - r_mat) ** u)
-    t_off = (float(np.sum(nc)) - p) / (p**2 - p)
-    e_val = p / (1.0 + (p - 1.0) * t_off)
-    h_stat = e_val * float(np.sum(r_val)) / p
-    return (float(h_stat), float(stats.chi2.sf(h_stat, df=e_val)))
+    return royston_test(mat)
 
 
 @jasp.step(cache="auto")
