@@ -1537,9 +1537,15 @@ def _correlation_matrix_grid(
                 vals = np.asarray(columns[i], dtype=np.float64)
                 vals = vals[np.isfinite(vals)]
                 if show_density and len(vals) >= 3 and float(np.ptp(vals)) > 0.0:
+                    edges_i = (
+                        jg.histogram_bin_edges(vals, bin_width_type="sturges")[0]
+                        if len(vals) >= 2 and float(np.std(vals, ddof=1)) > 0.0
+                        else None
+                    )
                     hcells.append(
                         jg.histogram(
                             vals,
+                            bin_edges=edges_i,
                             show_density_curve=True,
                             x_label=labels[i] if i == max_p - 1 else "",
                             y_label="Density" if j == 0 else "",
