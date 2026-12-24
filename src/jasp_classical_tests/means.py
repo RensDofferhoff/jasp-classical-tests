@@ -53,7 +53,7 @@ NaAction = Literal["perDependent", "perVariable", "listwise"]
 class OneSampleTestsOptions(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
-    dependent: list[str] = Field(default_factory=list)
+    dependent: list[str] = jasp.Vars(min_numeric_levels=2)
     test_value: float = Field(default=0.0, alias="testValue")
     student: bool = True
     wilcoxon: bool = False
@@ -122,8 +122,8 @@ class OneSampleTestsOptions(BaseModel):
 class IndependentSamplesTestsOptions(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
-    dependent: list[str] = Field(default_factory=list)
-    group: str = ""
+    dependent: list[str] = jasp.Vars(min_numeric_levels=2)
+    group: str = jasp.Var(min_levels=2, max_levels=2)
     student: bool = False
     welch: bool = True
     mann_whitney: bool = Field(default=False, alias="mannWhitneyU")

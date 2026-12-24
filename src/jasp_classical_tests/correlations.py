@@ -111,7 +111,7 @@ class TwoCorrelationsOptions(BaseModel):
     )
     independent_variable_1: str = Field(default="", alias="independentVariable1")
     independent_variable_2: str = Field(default="", alias="independentVariable2")
-    grouping_variable: str = Field(default="", alias="groupingVariable")
+    grouping_variable: str = jasp.Var(alias="groupingVariable", min_levels=2, max_levels=2)
     common_variable: str = Field(default="", alias="commonVariable")
     overlap_variable_1: str = Field(default="", alias="overlapVariable1")
     overlap_variable_2: str = Field(default="", alias="overlapVariable2")
@@ -171,8 +171,10 @@ class TwoCorrelationsOptions(BaseModel):
 class MultipleCorrelationsOptions(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
-    variables: list[str] = Field(default_factory=list)
-    partial_out_variables: list[str] = Field(default_factory=list, alias="partialOutVariables")
+    variables: list[str] = jasp.Vars(min_numeric_levels=2)
+    partial_out_variables: list[str] = jasp.Vars(
+        alias="partialOutVariables", min_numeric_levels=2
+    )
     pearson: bool = True
     spearman: bool = False
     kendalls_tau_b: bool = Field(default=False, alias="kendallsTauB")

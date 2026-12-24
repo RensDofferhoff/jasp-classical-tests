@@ -40,7 +40,7 @@ from ._common import (
 class SingleProportionOptions(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
-    variables: list[str] = Field(default_factory=list)
+    variables: list[str] = jasp.Vars(max_levels=50)
     counts: str = ""
     test_value: Any = Field(default="0.5", alias="testValue")
     alternative: Alternative = "two-sided"

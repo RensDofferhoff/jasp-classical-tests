@@ -68,7 +68,7 @@ class SingleVarianceOptions(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     input_type: Literal["rawData", "summarized"] = Field(default="rawData", alias="inputType")
-    dependent: list[str] = Field(default_factory=list)
+    dependent: list[str] = jasp.Vars(min_numeric_levels=2)
     sample_variance: float = Field(default=1.0, alias="sampleVariance", gt=0.0)
     sample_size: int = Field(default=2, alias="sampleSize", ge=2)
     test_variance: float = Field(default=1.0, alias="testVariance", gt=0.0)
