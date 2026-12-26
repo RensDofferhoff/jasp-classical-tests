@@ -1109,10 +1109,12 @@ def _compute_indep_effect_size(
 
     df_pool = float(split.n1 + split.n2 - 2)
     if welch:
-        sd_denom = math.sqrt((split.sd1**2 + split.sd2**2) / 2.0)
+        sd_denom = math.hypot(split.sd1, split.sd2) / math.sqrt(2.0)
     else:
-        sp2 = ((split.n1 - 1) * split.sd1**2 + (split.n2 - 1) * split.sd2**2) / df_pool
-        sd_denom = math.sqrt(max(sp2, 0.0))
+        sd_denom = math.hypot(
+            split.sd1 * math.sqrt((split.n1 - 1) / df_pool),
+            split.sd2 * math.sqrt((split.n2 - 1) / df_pool),
+        )
 
     d_raw = mean_diff / sd_denom if sd_denom > 0 else float("nan")
     j = hedges_j(df_pool) if es_type == "hedges" else 1.0
@@ -1131,19 +1133,23 @@ def _fit_indep_student_step(
     mean_ci_level: float = 0.95,
     es_ci_level: float = 0.95,
 ) -> IndepStat:
+    scale_t = max(abs(split.mean1), abs(split.mean2), split.sd1, split.sd2)
+    s_div = scale_t if (scale_t > 0.0 and math.isfinite(scale_t)) else 1.0
     res = stats.ttest_ind_from_stats(
-        split.mean1,
-        split.sd1,
+        split.mean1 / s_div,
+        split.sd1 / s_div,
         split.n1,
-        split.mean2,
-        split.sd2,
+        split.mean2 / s_div,
+        split.sd2 / s_div,
         split.n2,
         equal_var=True,
         alternative=alternative,
     )
     df = float(split.n1 + split.n2 - 2)
-    sp2 = ((split.n1 - 1) * split.sd1**2 + (split.n2 - 1) * split.sd2**2) / df
-    sp = math.sqrt(max(sp2, 0.0))
+    sp = math.hypot(
+        split.sd1 * math.sqrt((split.n1 - 1) / df),
+        split.sd2 * math.sqrt((split.n2 - 1) / df),
+    )
     mean_diff = split.mean1 - split.mean2
     se_diff = sp * math.sqrt(1.0 / split.n1 + 1.0 / split.n2)
     t_val = float(res.statistic)
@@ -1175,21 +1181,29 @@ def _fit_indep_welch_step(
     mean_ci_level: float = 0.95,
     es_ci_level: float = 0.95,
 ) -> IndepStat:
+    scale_t = max(abs(split.mean1), abs(split.mean2), split.sd1, split.sd2)
+    s_div = scale_t if (scale_t > 0.0 and math.isfinite(scale_t)) else 1.0
     res = stats.ttest_ind_from_stats(
-        split.mean1,
-        split.sd1,
+        split.mean1 / s_div,
+        split.sd1 / s_div,
         split.n1,
-        split.mean2,
-        split.sd2,
+        split.mean2 / s_div,
+        split.sd2 / s_div,
         split.n2,
         equal_var=False,
         alternative=alternative,
     )
-    v1 = split.sd1**2 / split.n1
-    v2 = split.sd2**2 / split.n2
-    se_diff = math.sqrt(v1 + v2)
-    denom = v1**2 / (split.n1 - 1) + v2**2 / (split.n2 - 1)
-    df = float((v1 + v2) ** 2 / denom) if denom > 0 else float("nan")
+    s1 = split.sd1 / math.sqrt(split.n1)
+    s2 = split.sd2 / math.sqrt(split.n2)
+    se_diff = math.hypot(s1, s2)
+    m_se = max(s1, s2)
+    if m_se > 0.0 and math.isfinite(m_se):
+        r1 = (s1 / m_se) ** 2
+        r2 = (s2 / m_se) ** 2
+        denom = r1**2 / (split.n1 - 1) + r2**2 / (split.n2 - 1)
+        df = float((r1 + r2) ** 2 / denom) if denom > 0.0 else float("nan")
+    else:
+        df = float("nan")
     mean_diff = split.mean1 - split.mean2
     t_val = float(res.statistic)
     ci_lo, ci_hi = t_ci(mean_diff, se_diff, df, mean_ci_level, alternative)

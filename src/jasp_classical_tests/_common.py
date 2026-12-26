@@ -453,6 +453,27 @@ def _wilcox_one_cint_asymp(
                 corr_ci = -0.5
         return (zd - corr_ci) / sigma_ci
 
+    def _safe_brentq(fn, a: float, b: float, base_tol: float = 1e-4) -> float:
+        span = abs(b - a)
+        xtol = base_tol * span if (0.0 < span < 1.0) else base_tol
+        try:
+            return float(optimize.brentq(fn, a, b, xtol=xtol, maxiter=1000))
+        except RuntimeError:
+            lo, hi = a, b
+            f_lo = fn(lo)
+            for _ in range(120):
+                mid = 0.5 * (lo + hi)
+                if mid == lo or mid == hi or abs(hi - lo) <= xtol:
+                    return float(mid)
+                f_mid = fn(mid)
+                if f_mid == 0.0:
+                    return float(mid)
+                if (f_lo > 0.0) == (f_mid > 0.0):
+                    lo, f_lo = mid, f_mid
+                else:
+                    hi = mid
+            return float(0.5 * (lo + hi))
+
     tol_root = 1e-4
     w0_lo = _w_func(mumin, False)
     w0_hi = _w_func(mumax, False)
@@ -461,11 +482,7 @@ def _wilcox_one_cint_asymp(
     elif w0_hi >= 0.0:
         hl = mumax
     else:
-        hl = float(
-            optimize.brentq(
-                lambda s: _w_func(s, False), mumin, mumax, xtol=tol_root, maxiter=200
-            )
-        )
+        hl = _safe_brentq(lambda s: _w_func(s, False), mumin, mumax, tol_root)
 
     if not compute_ci:
         return (hl, None, None, ci_level)
@@ -482,11 +499,7 @@ def _wilcox_one_cint_asymp(
         fu = w_mumax - zq
         if fu >= 0.0:
             return mumax
-        return float(
-            optimize.brentq(
-                lambda s: _w_func(s, True) - zq, mumin, mumax, xtol=tol_root, maxiter=200
-            )
-        )
+        return _safe_brentq(lambda s: _w_func(s, True) - zq, mumin, mumax, tol_root)
 
     alpha = 1.0 - ci_level
     achieved_conf = ci_level
@@ -583,6 +596,27 @@ def _wilcox_two_cint_asymp(
                 corr_ci = -0.5
         return (dz - corr_ci) / sigma_ci
 
+    def _safe_brentq2(fn, a: float, b: float, base_tol: float = 1e-4) -> float:
+        span = abs(b - a)
+        xtol = base_tol * span if (0.0 < span < 1.0) else base_tol
+        try:
+            return float(optimize.brentq(fn, a, b, xtol=xtol, maxiter=1000))
+        except RuntimeError:
+            lo, hi = a, b
+            f_lo = fn(lo)
+            for _ in range(120):
+                mid = 0.5 * (lo + hi)
+                if mid == lo or mid == hi or abs(hi - lo) <= xtol:
+                    return float(mid)
+                f_mid = fn(mid)
+                if f_mid == 0.0:
+                    return float(mid)
+                if (f_lo > 0.0) == (f_mid > 0.0):
+                    lo, f_lo = mid, f_mid
+                else:
+                    hi = mid
+            return float(0.5 * (lo + hi))
+
     tol_root = 1e-4
     w0_lo = _w_func(mumin, False)
     w0_hi = _w_func(mumax, False)
@@ -591,11 +625,7 @@ def _wilcox_two_cint_asymp(
     elif w0_hi >= 0.0:
         hl = mumax
     else:
-        hl = float(
-            optimize.brentq(
-                lambda s: _w_func(s, False), mumin, mumax, xtol=tol_root, maxiter=200
-            )
-        )
+        hl = _safe_brentq2(lambda s: _w_func(s, False), mumin, mumax, tol_root)
 
     if not compute_ci:
         return (hl, None, None, ci_level)
@@ -610,11 +640,7 @@ def _wilcox_two_cint_asymp(
         fu = w_mumax - zq
         if fu >= 0.0:
             return mumax
-        return float(
-            optimize.brentq(
-                lambda s: _w_func(s, True) - zq, mumin, mumax, xtol=tol_root, maxiter=200
-            )
-        )
+        return _safe_brentq2(lambda s: _w_func(s, True) - zq, mumin, mumax, tol_root)
 
     alpha = 1.0 - ci_level
     if alternative == "two-sided":

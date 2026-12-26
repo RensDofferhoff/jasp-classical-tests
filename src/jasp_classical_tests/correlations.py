@@ -530,7 +530,10 @@ def _one_corr_compute_step(
     if n < 3:
         raise ValueError("At least 3 complete observations are required.")
 
-    if method == "pearson":
+    if float(np.ptp(x)) == 0.0 or float(np.ptp(y)) == 0.0:
+        r = float("nan")
+        p = float("nan")
+    elif method == "pearson":
         res_p = stats.pearsonr(x, y, alternative=alternative)
         r = float(res_p.statistic)
         p = float(res_p.pvalue)
