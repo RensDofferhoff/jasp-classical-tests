@@ -7,26 +7,19 @@ from typing import Any, Literal
 
 import numpy as np
 import polars as pl
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, Field
 from scipy import stats
 
 import jasp
 
 from ._common import (
     Alternative,
+    QmlAlternative,
     build_binom_descriptives_plot,
     build_horizontal_bar_plot,
-    clean_id,
     clopper_pearson_ci,
-    coerce_single_str,
-    coerce_str_list,
     dataset_has_columns,
     display_name,
-    make_footnotes,
-    normalize_alternative,
-    normalize_ci_level,
-    parse_formula_num,
-    raw_formula_str,
     series_to_factor_labels,
     series_to_numeric,
     sorted_levels,
@@ -37,134 +30,55 @@ from ._common import (
 # ── QML Option Models ─────────────────────────────────────────────────────────
 
 
-class SingleProportionOptions(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-
-    variables: list[str] = jasp.Vars(max_levels=50)
-    counts: str = ""
-    test_value: Any = Field(default="0.5", alias="testValue")
-    alternative: Alternative = "two-sided"
-    ci: bool = False
-    ci_level: float = Field(default=0.95, alias="ciLevel", gt=0.0, lt=1.0)
-    vovk_sellke: bool = Field(default=False, alias="vovkSellke")
-    descriptives_plot: bool = Field(default=False, alias="descriptivesPlot")
-    descriptives_plot_ci_level: float = Field(
-        default=0.95, alias="descriptivesPlotCiLevel", gt=0.0, lt=1.0
-    )
-    plot_width: int = Field(default=480, alias="plotWidth", ge=50, le=4000)
-    plot_height: int = Field(default=320, alias="plotHeight", ge=50, le=4000)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _coerce(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        out = dict(data)
-        if "variables" in out:
-            out["variables"] = coerce_str_list(out["variables"])
-        if "counts" in out:
-            out["counts"] = coerce_single_str(out["counts"])
-        if "alternative" in out:
-            out["alternative"] = normalize_alternative(out["alternative"])
-        for k in ("ciLevel", "ci_level", "descriptivesPlotCiLevel", "descriptives_plot_ci_level"):
-            if k in out:
-                out[k] = normalize_ci_level(out[k])
-        return out
+class SingleProportionOptions(jasp.OptionsModel):
+    variables: jasp.QmlVars = jasp.Vars(max_levels=50)
+    counts: jasp.QmlVar = ""
+    test_value: Any = "0.5"
+    alternative: QmlAlternative = "two-sided"
+    ci: jasp.QmlBool = False
+    ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    vovk_sellke: jasp.QmlBool = False
+    descriptives_plot: jasp.QmlBool = False
+    descriptives_plot_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    plot_width: jasp.QmlInt = Field(default=480, ge=50, le=4000)
+    plot_height: jasp.QmlInt = Field(default=320, ge=50, le=4000)
 
 
-class TwoProportionsOptions(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-
-    factor: str = ""
-    successes: str = ""
-    sample_size: str = Field(default="", alias="sampleSize")
-    alternative: Alternative = "two-sided"
-    chi_squared_test: bool = Field(default=True, alias="chiSquaredTest")
-    fisher_test: bool = Field(default=False, alias="fisherTest")
-    ci: bool = True
-    ci_level: float = Field(default=0.95, alias="ciLevel", gt=0.0, lt=1.0)
-    relative_risk: bool = Field(default=False, alias="relativeRisk")
-    odds_ratio: bool = Field(default=False, alias="oddsRatio")
-    continuity_correction: bool = Field(default=False, alias="continuityCorrection")
-    vovk_sellke: bool = Field(default=False, alias="vovkSellke")
-    descriptives_display: Literal["counts", "proportions"] = Field(
-        default="counts", alias="descriptivesDisplay"
-    )
-    descriptives_table: bool = Field(default=False, alias="descriptivesTable")
-    descriptives_table_ci: bool = Field(default=False, alias="descriptivesTableCi")
-    descriptives_table_ci_level: float = Field(
-        default=0.95, alias="descriptivesTableCiLevel", gt=0.0, lt=1.0
-    )
-    descriptives_plot: bool = Field(default=False, alias="descriptivesPlot")
-    descriptives_plot_ci: bool = Field(default=True, alias="descriptivesPlotCi")
-    descriptives_plot_ci_level: float = Field(
-        default=0.95, alias="descriptivesPlotCiLevel", gt=0.0, lt=1.0
-    )
-
-    @model_validator(mode="before")
-    @classmethod
-    def _coerce(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        out = dict(data)
-        for k in ("factor", "successes", "sampleSize", "sample_size"):
-            if k in out:
-                out[k] = coerce_single_str(out[k])
-        if "alternative" in out:
-            out["alternative"] = normalize_alternative(out["alternative"])
-        for k in (
-            "ciLevel",
-            "ci_level",
-            "descriptivesTableCiLevel",
-            "descriptives_table_ci_level",
-            "descriptivesPlotCiLevel",
-            "descriptives_plot_ci_level",
-        ):
-            if k in out:
-                out[k] = normalize_ci_level(out[k])
-        return out
+class TwoProportionsOptions(jasp.OptionsModel):
+    factor: jasp.QmlVar = ""
+    successes: jasp.QmlVar = ""
+    sample_size: jasp.QmlVar = ""
+    alternative: QmlAlternative = "two-sided"
+    chi_squared_test: jasp.QmlBool = True
+    fisher_test: jasp.QmlBool = False
+    ci: jasp.QmlBool = True
+    ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    relative_risk: jasp.QmlBool = False
+    odds_ratio: jasp.QmlBool = False
+    continuity_correction: jasp.QmlBool = False
+    vovk_sellke: jasp.QmlBool = False
+    descriptives_display: Literal["counts", "proportions"] = "counts"
+    descriptives_table: jasp.QmlBool = False
+    descriptives_table_ci: jasp.QmlBool = False
+    descriptives_table_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    descriptives_plot: jasp.QmlBool = False
+    descriptives_plot_ci: jasp.QmlBool = True
+    descriptives_plot_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
 
 
-class MultipleProportionsOptions(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-
-    factor: str = ""
-    successes: str = ""
-    sample_size: str = Field(default="", alias="sampleSize")
-    continuity_correction: bool = Field(default=False, alias="continuityCorrection")
-    vovk_sellke: bool = Field(default=False, alias="vovkSellke")
-    descriptives_display: Literal["counts", "proportions"] = Field(
-        default="counts", alias="descriptivesDisplay"
-    )
-    descriptives_table: bool = Field(default=False, alias="descriptivesTable")
-    descriptives_table_ci: bool = Field(default=False, alias="descriptivesTableCi")
-    descriptives_table_ci_level: float = Field(
-        default=0.95, alias="descriptivesTableCiLevel", gt=0.0, lt=1.0
-    )
-    descriptives_plot: bool = Field(default=False, alias="descriptivesPlot")
-    descriptives_plot_ci: bool = Field(default=True, alias="descriptivesPlotCi")
-    descriptives_plot_ci_level: float = Field(
-        default=0.95, alias="descriptivesPlotCiLevel", gt=0.0, lt=1.0
-    )
-
-    @model_validator(mode="before")
-    @classmethod
-    def _coerce(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        out = dict(data)
-        for k in ("factor", "successes", "sampleSize", "sample_size"):
-            if k in out:
-                out[k] = coerce_single_str(out[k])
-        for k in (
-            "descriptivesTableCiLevel",
-            "descriptives_table_ci_level",
-            "descriptivesPlotCiLevel",
-            "descriptives_plot_ci_level",
-        ):
-            if k in out:
-                out[k] = normalize_ci_level(out[k])
-        return out
+class MultipleProportionsOptions(jasp.OptionsModel):
+    factor: jasp.QmlVar = ""
+    successes: jasp.QmlVar = ""
+    sample_size: jasp.QmlVar = ""
+    continuity_correction: jasp.QmlBool = False
+    vovk_sellke: jasp.QmlBool = False
+    descriptives_display: Literal["counts", "proportions"] = "counts"
+    descriptives_table: jasp.QmlBool = False
+    descriptives_table_ci: jasp.QmlBool = False
+    descriptives_table_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    descriptives_plot: jasp.QmlBool = False
+    descriptives_plot_ci: jasp.QmlBool = True
+    descriptives_plot_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
 
 
 # ── Single Proportion (`singleProportion`) ────────────────────────────────────
@@ -207,8 +121,8 @@ def single_proportion(data: jasp.Dataset, opts: SingleProportionOptions) -> jasp
         )
         return report
 
-    test_val = parse_formula_num(opts.test_value, 0.5, "testValue")
-    test_str = raw_formula_str(opts.test_value, test_val)
+    test_val = jasp.parse_formula_num(opts.test_value, 0.5, "testValue")
+    test_str = jasp.raw_formula_str(opts.test_value, test_val)
     if not math.isfinite(test_val) or test_val < 0.0 or test_val > 1.0:
         raise ValueError("Test value must be between 0 and 1.")
     if test_val == 1.0 and opts.alternative == "greater":
@@ -307,7 +221,7 @@ def single_proportion(data: jasp.Dataset, opts: SingleProportionOptions) -> jasp
         if opts.descriptives_plot:
             plot_payloads.append(
                 {
-                    "id": f"plots/descriptives_{idx}_{clean_id(v_disp)}",
+                    "id": jasp.safe_slug_id("plots/descriptives", v_disp, idx),
                     "title": f"Descriptives Plot — {v_disp}",
                     "var_disp": v_disp,
                     "lvls": lvls,
@@ -338,7 +252,7 @@ def single_proportion(data: jasp.Dataset, opts: SingleProportionOptions) -> jasp
         "Binomial Test",
         columns=cols,
         rows=rows,
-        footnotes=make_footnotes(fn_texts),
+        footnotes=jasp.make_footnotes(fn_texts),
     )
 
     for pl_info in plot_payloads:
@@ -636,7 +550,7 @@ def _add_descriptives_outputs(
             "Descriptives",
             columns=cols,
             rows=rows,
-            footnotes=make_footnotes(fns),
+            footnotes=jasp.make_footnotes(fns),
         )
 
     if show_plot:
@@ -762,7 +676,7 @@ def two_proportions(data: jasp.Dataset, opts: TwoProportionsOptions) -> jasp.Rep
         "Test of Two Proportions",
         columns=main_cols,
         rows=main_rows,
-        footnotes=make_footnotes(main_fns),
+        footnotes=jasp.make_footnotes(main_fns),
     )
 
     # Effect sizes
@@ -851,7 +765,7 @@ def two_proportions(data: jasp.Dataset, opts: TwoProportionsOptions) -> jasp.Rep
         "Effect Sizes",
         columns=es_cols,
         rows=es_rows,
-        footnotes=make_footnotes(es_fns),
+        footnotes=jasp.make_footnotes(es_fns),
     )
 
     if opts.descriptives_table or opts.descriptives_plot:
@@ -926,7 +840,7 @@ def multiple_proportions(
         "Test of Equal Proportions",
         columns=main_cols,
         rows=[row],
-        footnotes=make_footnotes(fns),
+        footnotes=jasp.make_footnotes(fns),
     )
 
     if opts.descriptives_table or opts.descriptives_plot:

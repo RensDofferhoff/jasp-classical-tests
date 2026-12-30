@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import math
-import re
-from typing import Any, Literal, Sequence
+from typing import Annotated, Any, Literal, Sequence
 
 import altair as alt
 import numpy as np
 import polars as pl
+from pydantic import BeforeValidator
 from scipy import optimize, stats
 
 import jasp
@@ -26,98 +26,12 @@ from jasp_stats import (
     z_ci,
 )
 
-_CLEAN_ID_RE = re.compile(r"[^A-Za-z0-9_\-]+")
 
-
-# ── QML Unwrapping & Option Coercion ──────────────────────────────────────────
-
-
-def unwrap_qml(val: Any) -> Any:
-    """Unwrap JASP QML payload dictionaries like `{'value': ..., 'types': ...}`."""
-    if isinstance(val, dict) and "value" in val and (
-        "types" in val or "optionKey" in val or len(val) <= 3
-    ):
-        return val["value"]
-    return val
-
-
-def coerce_str_list(val: Any) -> list[str]:
-    v = unwrap_qml(val)
-    if v is None:
-        return []
-    if isinstance(v, str):
-        return [v] if v else []
-    if isinstance(v, (list, tuple)):
-        out: list[str] = []
-        for item in v:
-            u = unwrap_qml(item)
-            if isinstance(u, str) and u:
-                out.append(u)
-        return out
-    return []
-
-
-def coerce_single_str(val: Any) -> str:
-    v = unwrap_qml(val)
-    if v is None:
-        return ""
-    if isinstance(v, (list, tuple)):
-        return str(unwrap_qml(v[0]) or "") if v else ""
-    return str(v)
-
-
-def coerce_pairs(val: Any) -> list[tuple[str, str]]:
-    """Coerce JASP QML `pairs` (`[[a, b], ...]` or wrapped) into `(v1, v2)` pairs."""
-    v = unwrap_qml(val)
-    if not isinstance(v, list):
-        return []
-    pairs: list[tuple[str, str]] = []
-    for item in v:
-        u = unwrap_qml(item)
-        if isinstance(u, (list, tuple)) and len(u) >= 2:
-            a = str(unwrap_qml(u[0]) or "")
-            b = str(unwrap_qml(u[1]) or "")
-            if a and b:
-                pairs.append((a, b))
-    return pairs
-
-
-def coerce_float(val: Any, default: float | None = None) -> float | None:
-    v = unwrap_qml(val)
-    if v is None or v == "" or isinstance(v, bool):
-        return default
-    if isinstance(v, (int, float)):
-        fv = float(v)
-        return fv if math.isfinite(fv) else default
-    if isinstance(v, str):
-        try:
-            fv = float(v.strip())
-            return fv if math.isfinite(fv) else default
-        except ValueError:
-            return default
-    return default
-
-
-def coerce_int(val: Any, default: int | None = None) -> int | None:
-    fv = coerce_float(val, None)
-    if fv is None:
-        return default
-    return int(round(fv))
-
-
-def normalize_ci_level(val: Any, default: float = 0.95) -> float:
-    if isinstance(val, bool):
-        return default
-    fv = coerce_float(val, default)
-    if fv is None:
-        return default
-    if 1.0 < fv <= 100.0:
-        return fv / 100.0
-    return fv
+# ── Domain-Specific QML Alternative Coercer ───────────────────────────────────
 
 
 def normalize_alternative(val: Any) -> Alternative:
-    v = str(unwrap_qml(val) or "two-sided")
+    v = str(jasp.qml.unwrap_qml(val) or "two-sided")
     if v in ("twoSided", "two.sided", "two-sided"):
         return "two-sided"
     if v == "greater":
@@ -127,29 +41,10 @@ def normalize_alternative(val: Any) -> Alternative:
     return "two-sided"
 
 
-def apply_aliases(data: dict[str, Any], mapping: dict[str, str]) -> dict[str, Any]:
-    out = dict(data)
-    for src, dst in mapping.items():
-        if src in out and dst not in out:
-            out[dst] = out[src]
-    return out
-
-
-def parse_formula_num(val: Any, default: float = float("nan"), name: str = "value") -> float:
-    """Safely parse a numeric or QML FormulaField expression via `jasp.parse_formula_num`."""
-    return jasp.parse_formula_num(val, default=default, name=name)
-
-
-def raw_formula_str(val: Any, parsed_num: float) -> str:
-    return jasp.raw_formula_str(val, parsed_num)
+QmlAlternative = Annotated[Alternative, BeforeValidator(normalize_alternative)]
 
 
 # ── D11 Safety, Dataset Projection & Factor Coercion ──────────────────────────
-
-
-def clean_id(text: str) -> str:
-    out = _CLEAN_ID_RE.sub("_", str(text)).strip("_")
-    return out if out else "item"
 
 
 def display_name(data: jasp.Dataset | jasp.DatasetView | None, col: str) -> str:
@@ -179,11 +74,6 @@ def dataset_has_columns(data: jasp.Dataset | None, cols: Sequence[str]) -> bool:
         return True
     avail = set(data.columns)
     return all(c in avail for c in clean)
-
-
-def make_footnotes(texts: Sequence[str | None]) -> list[jasp.Footnote]:
-    clean = [str(t).strip() for t in texts if t is not None and str(t).strip()]
-    return [jasp.Footnote(id=f"fn{i}", text=t) for i, t in enumerate(clean, start=1)]
 
 
 def format_level_value(val: Any) -> str:

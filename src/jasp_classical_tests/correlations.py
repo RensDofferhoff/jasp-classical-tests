@@ -9,7 +9,7 @@ from typing import Any, Literal
 import altair as alt
 import numpy as np
 import polars as pl
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field
 from scipy import stats
 
 import jasp
@@ -17,19 +17,12 @@ import jasp_graphs as jg
 
 from ._common import (
     Alternative,
+    QmlAlternative,
     build_scatter_plot,
-    clean_id,
-    coerce_float,
-    coerce_int,
-    coerce_single_str,
-    coerce_str_list,
     dataset_has_columns,
     display_name,
     display_name_map,
     extract_df_with_row_ids,
-    make_footnotes,
-    normalize_alternative,
-    normalize_ci_level,
     series_to_factor_labels,
     series_to_numeric,
     sorted_levels,
@@ -40,227 +33,91 @@ from ._common import (
 # ── QML Option Models ─────────────────────────────────────────────────────────
 
 
-class OneCorrelationOptions(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-
-    first_variable: str = Field(default="", alias="firstVariable")
-    second_variable: str = Field(default="", alias="secondVariable")
-    pearson: bool = True
-    spearman: bool = False
-    kendall: bool = False
-    test_value: float = Field(default=0.0, alias="testValue", ge=-1.0, le=1.0)
-    alternative: Alternative = "two-sided"
-    ci: bool = False
-    ci_level: float = Field(default=0.95, alias="ciLevel", gt=0.0, lt=1.0)
-    ci_bootstrap: bool = Field(default=False, alias="ciBootstrap")
-    ci_bootstrap_samples: int = Field(default=1000, alias="ciBootstrapSamples", ge=100)
-    set_seed: bool = Field(default=False, alias="setSeed")
-    seed: int = 1
-    effect_size: bool = Field(default=False, alias="effectSize")
-    vovk_sellke: bool = Field(default=False, alias="vovkSellke")
-    scatter_plot: bool = Field(default=True, alias="scatterPlot")
-    scatter_plot_density: bool = Field(default=True, alias="scatterPlotDensity")
-    scatter_plot_regression_line: bool = Field(
-        default=True, alias="scatterPlotRegressionLine"
-    )
-    scatter_plot_regression_line_ci: bool = Field(
-        default=False, alias="scatterPlotRegressionLineCi"
-    )
-    scatter_plot_regression_line_ci_level: float = Field(
-        default=0.95, alias="scatterPlotRegressionLineCiLevel", gt=0.0, lt=1.0
-    )
-
-    @model_validator(mode="before")
-    @classmethod
-    def _coerce(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        out = dict(data)
-        for k in ("firstVariable", "first_variable", "secondVariable", "second_variable"):
-            if k in out:
-                out[k] = coerce_single_str(out[k])
-        if "alternative" in out:
-            out["alternative"] = normalize_alternative(out["alternative"])
-        for k in (
-            "ciLevel",
-            "ci_level",
-            "scatterPlotRegressionLineCiLevel",
-            "scatter_plot_regression_line_ci_level",
-        ):
-            if k in out:
-                out[k] = normalize_ci_level(out[k])
-        for k in ("testValue", "test_value"):
-            if k in out:
-                fv = coerce_float(out[k], 0.0)
-                if fv is not None:
-                    out[k] = fv
-        for k in ("ciBootstrapSamples", "ci_bootstrap_samples", "seed"):
-            if k in out:
-                iv = coerce_int(out[k], None)
-                if iv is not None:
-                    out[k] = iv
-        return out
+class OneCorrelationOptions(jasp.OptionsModel):
+    first_variable: jasp.QmlVar = ""
+    second_variable: jasp.QmlVar = ""
+    pearson: jasp.QmlBool = True
+    spearman: jasp.QmlBool = False
+    kendall: jasp.QmlBool = False
+    test_value: jasp.QmlFloat = Field(default=0.0, ge=-1.0, le=1.0)
+    alternative: QmlAlternative = "two-sided"
+    ci: jasp.QmlBool = False
+    ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    ci_bootstrap: jasp.QmlBool = False
+    ci_bootstrap_samples: jasp.QmlInt = Field(default=1000, ge=100)
+    set_seed: jasp.QmlBool = False
+    seed: jasp.QmlInt = 1
+    effect_size: jasp.QmlBool = False
+    vovk_sellke: jasp.QmlBool = False
+    scatter_plot: jasp.QmlBool = True
+    scatter_plot_density: jasp.QmlBool = True
+    scatter_plot_regression_line: jasp.QmlBool = True
+    scatter_plot_regression_line_ci: jasp.QmlBool = False
+    scatter_plot_regression_line_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
 
 
-class TwoCorrelationsOptions(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-
+class TwoCorrelationsOptions(jasp.OptionsModel):
     samples: Literal["independent", "dependent"] = "independent"
-    dependent_type: Literal["overlapping", "nonoverlapping"] = Field(
-        default="overlapping", alias="dependentType"
-    )
-    independent_variable_1: str = Field(default="", alias="independentVariable1")
-    independent_variable_2: str = Field(default="", alias="independentVariable2")
-    grouping_variable: str = jasp.Var(alias="groupingVariable", min_levels=2, max_levels=2)
-    common_variable: str = Field(default="", alias="commonVariable")
-    overlap_variable_1: str = Field(default="", alias="overlapVariable1")
-    overlap_variable_2: str = Field(default="", alias="overlapVariable2")
-    nonoverlap_variable_1: str = Field(default="", alias="nonoverlapVariable1")
-    nonoverlap_variable_2: str = Field(default="", alias="nonoverlapVariable2")
-    nonoverlap_variable_3: str = Field(default="", alias="nonoverlapVariable3")
-    nonoverlap_variable_4: str = Field(default="", alias="nonoverlapVariable4")
-    alternative: Alternative = "two-sided"
-    ci: bool = False
-    ci_level: float = Field(default=0.95, alias="ciLevel", gt=0.0, lt=1.0)
-    scatter_plot: bool = Field(default=True, alias="scatterPlot")
-    scatter_plot_density: bool = Field(default=True, alias="scatterPlotDensity")
-    scatter_plot_regression_line: bool = Field(
-        default=True, alias="scatterPlotRegressionLine"
-    )
-    scatter_plot_regression_line_ci: bool = Field(
-        default=False, alias="scatterPlotRegressionLineCi"
-    )
-    scatter_plot_regression_line_ci_level: float = Field(
-        default=0.95, alias="scatterPlotRegressionLineCiLevel", gt=0.0, lt=1.0
-    )
-
-    @model_validator(mode="before")
-    @classmethod
-    def _coerce(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        out = dict(data)
-        str_keys = (
-            "independentVariable1",
-            "independentVariable2",
-            "groupingVariable",
-            "commonVariable",
-            "overlapVariable1",
-            "overlapVariable2",
-            "nonoverlapVariable1",
-            "nonoverlapVariable2",
-            "nonoverlapVariable3",
-            "nonoverlapVariable4",
-        )
-        for k in str_keys:
-            if k in out:
-                out[k] = coerce_single_str(out[k])
-        if "alternative" in out:
-            out["alternative"] = normalize_alternative(out["alternative"])
-        for k in (
-            "ciLevel",
-            "ci_level",
-            "scatterPlotRegressionLineCiLevel",
-            "scatter_plot_regression_line_ci_level",
-        ):
-            if k in out:
-                out[k] = normalize_ci_level(out[k])
-        return out
+    dependent_type: Literal["overlapping", "nonoverlapping"] = "overlapping"
+    independent_variable_1: jasp.QmlVar = ""
+    independent_variable_2: jasp.QmlVar = ""
+    grouping_variable: jasp.QmlVar = jasp.Var(min_levels=2, max_levels=2)
+    common_variable: jasp.QmlVar = ""
+    overlap_variable_1: jasp.QmlVar = ""
+    overlap_variable_2: jasp.QmlVar = ""
+    nonoverlap_variable_1: jasp.QmlVar = ""
+    nonoverlap_variable_2: jasp.QmlVar = ""
+    nonoverlap_variable_3: jasp.QmlVar = ""
+    nonoverlap_variable_4: jasp.QmlVar = ""
+    alternative: QmlAlternative = "two-sided"
+    ci: jasp.QmlBool = False
+    ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    scatter_plot: jasp.QmlBool = True
+    scatter_plot_density: jasp.QmlBool = True
+    scatter_plot_regression_line: jasp.QmlBool = True
+    scatter_plot_regression_line_ci: jasp.QmlBool = False
+    scatter_plot_regression_line_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
 
 
-class MultipleCorrelationsOptions(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-
-    variables: list[str] = jasp.Vars(min_numeric_levels=2)
-    partial_out_variables: list[str] = jasp.Vars(
-        alias="partialOutVariables", min_numeric_levels=2
-    )
-    pearson: bool = True
-    spearman: bool = False
-    kendalls_tau_b: bool = Field(default=False, alias="kendallsTauB")
-    pairwise_display: bool = Field(default=True, alias="pairwiseDisplay")
-    significance_report: bool = Field(default=True, alias="significanceReport")
-    significance_flagged: bool = Field(default=False, alias="significanceFlagged")
-    ci: bool = False
-    ci_level: float = Field(default=0.95, alias="ciLevel", gt=0.0, lt=1.0)
-    ci_bootstrap: bool = Field(default=False, alias="ciBootstrap")
-    ci_bootstrap_samples: int = Field(default=1000, alias="ciBootstrapSamples", ge=100)
-    vovk_sellke: bool = Field(default=False, alias="vovkSellke")
-    effect_size: bool = Field(default=False, alias="effectSize")
-    sample_size: bool = Field(default=False, alias="sampleSize")
-    covariance: bool = False
-    alternative: Alternative = "two-sided"
-    scatter_plot: bool = Field(default=False, alias="scatterPlot")
-    scatter_plot_density: bool = Field(default=False, alias="scatterPlotDensity")
-    scatter_plot_statistic: bool = Field(default=False, alias="scatterPlotStatistic")
-    scatter_plot_ci: bool = Field(default=False, alias="scatterPlotCi")
-    scatter_plot_ci_level: float = Field(
-        default=0.95, alias="scatterPlotCiLevel", gt=0.0, lt=1.0
-    )
-    scatter_plot_prediction_interval: bool = Field(
-        default=False, alias="scatterPlotPredictionInterval"
-    )
-    scatter_plot_prediction_interval_level: float = Field(
-        default=0.95, alias="scatterPlotPredictionIntervalLevel", gt=0.0, lt=1.0
-    )
-    heatmap_plot: bool = Field(default=False, alias="heatmapPlot")
-    assumption_check_multivariate_shapiro: bool = Field(
-        default=False, alias="assumptionCheckMultivariateShapiro"
-    )
-    assumption_check_multivariate_royston: bool = Field(
-        default=False, alias="assumptionCheckMultivariateRoyston"
-    )
-    assumption_check_multivariate_mardia: bool = Field(
-        default=False, alias="assumptionCheckMultivariateMardia"
-    )
-    assumption_check_multivariate_energy: bool = Field(
-        default=False, alias="assumptionCheckMultivariateEnergy"
-    )
-    assumption_check_pairwise_shapiro: bool = Field(
-        default=False, alias="assumptionCheckPairwiseShapiro"
-    )
-    assumption_check_pairwise_royston: bool = Field(
-        default=False, alias="assumptionCheckPairwiseRoyston"
-    )
-    assumption_check_pairwise_mardia: bool = Field(
-        default=False, alias="assumptionCheckPairwiseMardia"
-    )
-    assumption_check_pairwise_energy: bool = Field(
-        default=False, alias="assumptionCheckPairwiseEnergy"
-    )
-    means_and_sd: bool = Field(default=False, alias="meansAndSd")
-    cross_products: bool = Field(default=False, alias="crossProducts")
-    na_action: Literal["pairwise", "listwise"] = Field(default="pairwise", alias="naAction")
-    plot_width: int = Field(default=480, alias="plotWidth", ge=50, le=4000)
-    plot_height: int = Field(default=320, alias="plotHeight", ge=50, le=4000)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _coerce(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        out = dict(data)
-        for k in ("variables", "partialOutVariables", "partial_out_variables"):
-            if k in out:
-                out[k] = coerce_str_list(out[k])
-        if "alternative" in out:
-            out["alternative"] = normalize_alternative(out["alternative"])
-        for k in (
-            "ciLevel",
-            "ci_level",
-            "scatterPlotCiLevel",
-            "scatter_plot_ci_level",
-            "scatterPlotPredictionIntervalLevel",
-            "scatter_plot_prediction_interval_level",
-        ):
-            if k in out:
-                out[k] = normalize_ci_level(out[k])
-        for k in ("ciBootstrapSamples", "ci_bootstrap_samples", "plotWidth", "plotHeight"):
-            if k in out:
-                iv = coerce_int(out[k], None)
-                if iv is not None:
-                    out[k] = iv
-        return out
+class MultipleCorrelationsOptions(jasp.OptionsModel):
+    variables: jasp.QmlVars = jasp.Vars(min_numeric_levels=2)
+    partial_out_variables: jasp.QmlVars = jasp.Vars(min_numeric_levels=2)
+    pearson: jasp.QmlBool = True
+    spearman: jasp.QmlBool = False
+    kendalls_tau_b: jasp.QmlBool = False
+    pairwise_display: jasp.QmlBool = True
+    significance_report: jasp.QmlBool = True
+    significance_flagged: jasp.QmlBool = False
+    ci: jasp.QmlBool = False
+    ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    ci_bootstrap: jasp.QmlBool = False
+    ci_bootstrap_samples: jasp.QmlInt = Field(default=1000, ge=100)
+    vovk_sellke: jasp.QmlBool = False
+    effect_size: jasp.QmlBool = False
+    sample_size: jasp.QmlBool = False
+    covariance: jasp.QmlBool = False
+    alternative: QmlAlternative = "two-sided"
+    scatter_plot: jasp.QmlBool = False
+    scatter_plot_density: jasp.QmlBool = False
+    scatter_plot_statistic: jasp.QmlBool = False
+    scatter_plot_ci: jasp.QmlBool = False
+    scatter_plot_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    scatter_plot_prediction_interval: jasp.QmlBool = False
+    scatter_plot_prediction_interval_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    heatmap_plot: jasp.QmlBool = False
+    assumption_check_multivariate_shapiro: jasp.QmlBool = False
+    assumption_check_multivariate_royston: jasp.QmlBool = False
+    assumption_check_multivariate_mardia: jasp.QmlBool = False
+    assumption_check_multivariate_energy: jasp.QmlBool = False
+    assumption_check_pairwise_shapiro: jasp.QmlBool = False
+    assumption_check_pairwise_royston: jasp.QmlBool = False
+    assumption_check_pairwise_mardia: jasp.QmlBool = False
+    assumption_check_pairwise_energy: jasp.QmlBool = False
+    means_and_sd: jasp.QmlBool = False
+    cross_products: jasp.QmlBool = False
+    na_action: Literal["pairwise", "listwise"] = "pairwise"
+    plot_width: jasp.QmlInt = Field(default=480, ge=50, le=4000)
+    plot_height: jasp.QmlInt = Field(default=320, ge=50, le=4000)
 
 
 # ── Shared Correlation Math Helpers ───────────────────────────────────────────
@@ -733,7 +590,7 @@ def one_correlation(data: jasp.Dataset, opts: OneCorrelationOptions) -> jasp.Rep
         "One Correlation Test",
         columns=cols,
         rows=rows,
-        footnotes=make_footnotes(fns),
+        footnotes=jasp.make_footnotes(fns),
     )
 
     if opts.scatter_plot:
@@ -1059,7 +916,7 @@ def two_correlations(data: jasp.Dataset, opts: TwoCorrelationsOptions) -> jasp.R
         "Comparison of Two Correlations",
         columns=cols,
         rows=rows,
-        footnotes=make_footnotes(res["footnotes"]),
+        footnotes=jasp.make_footnotes(res["footnotes"]),
     )
 
     if opts.scatter_plot:
@@ -1753,7 +1610,7 @@ def multiple_correlations(
             "Vovk-Sellke Maximum p-Ratio: Based on the p-value, the maximum possible odds in favor of H\u2081 over H\u2080 equals 1/(-e p log(p)) for p \u2264 .37 (Sellke, Bayarri, & Berger, 2001)."
         )
 
-    fn_objs = make_footnotes(fns)
+    fn_objs = jasp.make_footnotes(fns)
 
     if opts.pairwise_display:
         cols: list[dict[str, Any]] = [

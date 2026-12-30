@@ -6,7 +6,7 @@ import math
 from typing import Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field
 from scipy import optimize, stats
 
 import jasp
@@ -14,170 +14,78 @@ import jasp_graphs as jg
 
 from ._common import (
     Alternative,
+    QmlAlternative,
     build_boxplot,
-    clean_id,
-    coerce_float,
-    coerce_int,
-    coerce_single_str,
-    coerce_str_list,
     dataset_has_columns,
     display_name,
     load_indexed_frame,
-    make_footnotes,
-    normalize_alternative,
-    normalize_ci_level,
     series_to_factor_labels,
     series_to_numeric,
     shapiro_wilk_safe,
     sorted_levels,
-    unwrap_qml,
 )
 
 
 # ── QML Option Models ─────────────────────────────────────────────────────────
 
 
-class SummarizedGroupItem(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-
-    group_name: str = Field(default="", alias="groupName")
-    variance: float = Field(default=1.0, gt=0.0)
-    n: int = Field(default=2, ge=2)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _coerce(cls, data: Any) -> Any:
-        raw = unwrap_qml(data)
-        if not isinstance(raw, dict):
-            return raw
-        out = dict(raw)
-        if "groupName" in out:
-            out["groupName"] = coerce_single_str(out["groupName"])
-        if "variance" in out:
-            fv = coerce_float(out["variance"], 1.0)
-            if fv is not None:
-                out["variance"] = fv
-        if "n" in out:
-            iv = coerce_int(out["n"], 2)
-            if iv is not None:
-                out["n"] = iv
-        return out
+class SummarizedGroupItem(jasp.OptionsModel):
+    group_name: jasp.QmlStr = ""
+    variance: jasp.QmlFloat = Field(default=1.0, gt=0.0)
+    n: jasp.QmlInt = Field(default=2, ge=2)
 
 
-class SingleVarianceOptions(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-
-    input_type: Literal["rawData", "summarized"] = Field(default="rawData", alias="inputType")
-    dependent: list[str] = jasp.Vars(min_numeric_levels=2)
-    sample_variance: float = Field(default=1.0, alias="sampleVariance", gt=0.0)
-    sample_size: int = Field(default=2, alias="sampleSize", ge=2)
-    test_variance: float = Field(default=1.0, alias="testVariance", gt=0.0)
-    alternative: Alternative = "two-sided"
-    normality_test: bool = Field(default=False, alias="normalityTest")
-    qq_plot: bool = Field(default=False, alias="qqPlot")
-    var_estimate: bool = Field(default=False, alias="varEstimate")
-    variance_ci: bool = Field(default=False, alias="varianceCi")
-    sd_estimate: bool = Field(default=False, alias="sdEstimate")
-    sd_ci: bool = Field(default=False, alias="sdCi")
-    conf_level: float = Field(default=0.95, alias="confLevel", gt=0.0, lt=1.0)
-    ci_method: Literal["chiSquare", "bonett", "bootstrap"] = Field(
-        default="chiSquare", alias="ciMethod"
-    )
-    bootstrap_samples: int = Field(default=1000, alias="bootstrapSamples", ge=100)
-    set_seed: bool = Field(default=False, alias="setSeed")
-    seed: int = 1
-
-    @model_validator(mode="before")
-    @classmethod
-    def _coerce(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        out = dict(data)
-        if "dependent" in out:
-            out["dependent"] = coerce_str_list(out["dependent"])
-        if "alternative" in out:
-            out["alternative"] = normalize_alternative(out["alternative"])
-        for k in ("confLevel", "conf_level"):
-            if k in out:
-                out[k] = normalize_ci_level(out[k])
-        for k in ("sampleVariance", "sample_variance", "testVariance", "test_variance"):
-            if k in out:
-                fv = coerce_float(out[k], None)
-                if fv is not None:
-                    out[k] = fv
-        for k in ("sampleSize", "sample_size", "bootstrapSamples", "bootstrap_samples", "seed"):
-            if k in out:
-                iv = coerce_int(out[k], None)
-                if iv is not None:
-                    out[k] = iv
-        return out
+class SingleVarianceOptions(jasp.OptionsModel):
+    input_type: Literal["rawData", "summarized"] = "rawData"
+    dependent: jasp.QmlVars = jasp.Vars(min_numeric_levels=2)
+    sample_variance: jasp.QmlFloat = Field(default=1.0, gt=0.0)
+    sample_size: jasp.QmlInt = Field(default=2, ge=2)
+    test_variance: jasp.QmlFloat = Field(default=1.0, gt=0.0)
+    alternative: QmlAlternative = "two-sided"
+    normality_test: jasp.QmlBool = False
+    qq_plot: jasp.QmlBool = False
+    var_estimate: jasp.QmlBool = False
+    variance_ci: jasp.QmlBool = False
+    sd_estimate: jasp.QmlBool = False
+    sd_ci: jasp.QmlBool = False
+    conf_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    ci_method: Literal["chiSquare", "bonett", "bootstrap"] = "chiSquare"
+    bootstrap_samples: jasp.QmlInt = Field(default=1000, ge=100)
+    set_seed: jasp.QmlBool = False
+    seed: jasp.QmlInt = 1
 
 
-class MultipleVariancesOptions(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-
-    input_type: Literal["rawData", "summarized"] = Field(default="rawData", alias="inputType")
-    dependent: list[str] = Field(default_factory=list)
-    factor: str = ""
-    summarized_groups: list[SummarizedGroupItem] = Field(
-        default_factory=list, alias="summarizedGroups"
-    )
+class MultipleVariancesOptions(jasp.OptionsModel):
+    input_type: Literal["rawData", "summarized"] = "rawData"
+    dependent: jasp.QmlVars = Field(default_factory=list)
+    factor: jasp.QmlVar = ""
+    summarized_groups: list[SummarizedGroupItem] = Field(default_factory=list)
     # QML ComponentsList rowTemplate nested controls (present in multipleVariances.qml)
     group_name_template: str | None = Field(default=None, alias="groupName")
     variance_template: float | None = Field(default=None, alias="variance")
     n_template: int | None = Field(default=None, alias="n")
 
-    f_test: bool = Field(default=False, alias="fTest")
-    levene_test: bool = Field(default=True, alias="leveneTest")
-    bonett_test: bool = Field(default=False, alias="bonettTest")
-    bartlett_test: bool = Field(default=False, alias="bartlettTest")
-    normality_test: bool = Field(default=False, alias="normalityTest")
-    qq_plot: bool = Field(default=False, alias="qqPlot")
-    descriptives: bool = False
-    variance_ci: bool = Field(default=False, alias="varianceCi")
-    sd_ci: bool = Field(default=False, alias="sdCi")
-    variance_ratio_ci: bool = Field(default=False, alias="varianceRatioCi")
-    ratio_ci_method: Literal["fTest", "bonett"] = Field(
-        default="fTest", alias="ratioCiMethod"
-    )
-    conf_level: float = Field(default=0.95, alias="confLevel", gt=0.0, lt=1.0)
-    ci_method: Literal["chiSquare", "bonett", "bootstrap"] = Field(
-        default="chiSquare", alias="ciMethod"
-    )
-    bootstrap_samples: int = Field(default=1000, alias="bootstrapSamples", ge=100)
-    set_seed: bool = Field(default=False, alias="setSeed")
-    seed: int = 1
-    box_plot: bool = Field(default=False, alias="boxPlot")
-    var_ratio_plot: bool = Field(default=False, alias="varRatioPlot")
-    var_estimate_plot: bool = Field(default=False, alias="varEstimatePlot")
-    rain_cloud_plot: bool = Field(default=False, alias="rainCloudPlot")
-    rain_cloud_plot_horizontal: bool = Field(
-        default=False, alias="rainCloudPlotHorizontal"
-    )
-
-    @model_validator(mode="before")
-    @classmethod
-    def _coerce(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        out = dict(data)
-        if "dependent" in out:
-            out["dependent"] = coerce_str_list(out["dependent"])
-        if "factor" in out:
-            out["factor"] = coerce_single_str(out["factor"])
-        if "summarizedGroups" in out:
-            raw_sg = unwrap_qml(out["summarizedGroups"])
-            if isinstance(raw_sg, list):
-                out["summarizedGroups"] = raw_sg
-        for k in ("confLevel", "conf_level"):
-            if k in out:
-                out[k] = normalize_ci_level(out[k])
-        for k in ("bootstrapSamples", "bootstrap_samples", "seed"):
-            if k in out:
-                iv = coerce_int(out[k], None)
-                if iv is not None:
-                    out[k] = iv
-        return out
+    f_test: jasp.QmlBool = False
+    levene_test: jasp.QmlBool = True
+    bonett_test: jasp.QmlBool = False
+    bartlett_test: jasp.QmlBool = False
+    normality_test: jasp.QmlBool = False
+    qq_plot: jasp.QmlBool = False
+    descriptives: jasp.QmlBool = False
+    variance_ci: jasp.QmlBool = False
+    sd_ci: jasp.QmlBool = False
+    variance_ratio_ci: jasp.QmlBool = False
+    ratio_ci_method: Literal["fTest", "bonett"] = "fTest"
+    conf_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    ci_method: Literal["chiSquare", "bonett", "bootstrap"] = "chiSquare"
+    bootstrap_samples: jasp.QmlInt = Field(default=1000, ge=100)
+    set_seed: jasp.QmlBool = False
+    seed: jasp.QmlInt = 1
+    box_plot: jasp.QmlBool = False
+    var_ratio_plot: jasp.QmlBool = False
+    var_estimate_plot: jasp.QmlBool = False
+    rain_cloud_plot: jasp.QmlBool = False
+    rain_cloud_plot_horizontal: jasp.QmlBool = False
 
 
 # ── Shared Variance CI & Bonett Helpers ───────────────────────────────────────
@@ -683,7 +591,7 @@ def single_variance(data: jasp.Dataset, opts: SingleVarianceOptions) -> jasp.Rep
         "Single Variance Test",
         columns=cols,
         rows=rows,
-        footnotes=make_footnotes(fns),
+        footnotes=jasp.make_footnotes(fns),
     )
 
     if opts.input_type == "rawData" and (opts.normality_test or opts.qq_plot):
@@ -707,15 +615,15 @@ def single_variance(data: jasp.Dataset, opts: SingleVarianceOptions) -> jasp.Rep
                     jasp.TableColumn(key="pValue", label="p", type="pvalue", symbol="p"),
                 ],
                 rows=norm_rows,
-                footnotes=make_footnotes(norm_fns),
+                footnotes=jasp.make_footnotes(norm_fns),
             )
 
         if opts.qq_plot:
             raw_qq = load_indexed_frame(data.select(opts.dependent))
             for e in entries:
-                cid = clean_id(e["disp"])
+                pid = jasp.safe_slug_id("assumptionChecks/qqPlots", e["disp"])
                 with report.optional(
-                    f"assumptionChecks/qqPlots/{cid}", title=f"Q-Q Plot — {e['disp']}"
+                    pid, title=f"Q-Q Plot — {e['disp']}"
                 ):
                     arr = series_to_numeric(raw_qq.get_column(e["col"]))
                     rids_all = raw_qq.get_column("_row_id").to_list()
@@ -724,14 +632,14 @@ def single_variance(data: jasp.Dataset, opts: SingleVarianceOptions) -> jasp.Rep
                     rids = [r for r, ok in zip(rids_all, mask.tolist()) if ok]
                     if len(vals) < 3 or float(np.std(vals, ddof=1)) == 0.0:
                         report.callout(
-                            f"assumptionChecks/qqPlots/{cid}",
+                            pid,
                             f"{e['disp']} has insufficient or constant observations for a Q-Q plot.",
                             level="warning",
                             title=f"Q-Q Plot — {e['disp']}",
                         )
                     else:
                         report.plot(
-                            f"assumptionChecks/qqPlots/{cid}",
+                            pid,
                             f"Q-Q Plot — {e['disp']}",
                             jg.qq_plot(
                                 vals - float(np.mean(vals)),
@@ -1271,7 +1179,7 @@ def multiple_variances(
             "Test for Equality of Variances",
             columns=main_cols,
             rows=main_rows,
-            footnotes=make_footnotes(main_notes),
+            footnotes=jasp.make_footnotes(main_notes),
         )
 
         want_ci = opts.variance_ci or opts.sd_ci
@@ -1382,7 +1290,7 @@ def multiple_variances(
                 "Descriptive Statistics",
                 columns=d_cols,
                 rows=d_rows,
-                footnotes=make_footnotes(d_fns),
+                footnotes=jasp.make_footnotes(d_fns),
             )
 
         # 3. Variance ratio table
@@ -1437,16 +1345,16 @@ def multiple_variances(
                 "Variance Ratio",
                 columns=r_cols,
                 rows=r_rows,
-                footnotes=make_footnotes(r_fns),
+                footnotes=jasp.make_footnotes(r_fns),
             )
 
         # 4. Summary plots
         if opts.box_plot:
             raw_box = load_indexed_frame(data.select([*opts.dependent, opts.factor]))
             for e in dep_entries:
-                cid = clean_id(e["disp"])
+                pid = jasp.safe_slug_id("summaryPlots/boxPlot", e["disp"])
                 with report.optional(
-                    f"summaryPlots/boxPlot/{cid}", title=f"Box Plot — {e['disp']}"
+                    pid, title=f"Box Plot — {e['disp']}"
                 ):
                     f_ser = raw_box.get_column(opts.factor)
                     g_all = series_to_factor_labels(f_ser)
@@ -1460,7 +1368,7 @@ def multiple_variances(
                     lvls_ord = sorted_levels([p[0] for p in pairs], f_ser)
                     pairs.sort(key=lambda t: lvls_ord.index(t[0]))
                     report.plot(
-                        f"summaryPlots/boxPlot/{cid}",
+                        pid,
                         f"Box Plot — {e['disp']}",
                         build_boxplot(
                             [p[0] for p in pairs],
@@ -1488,7 +1396,6 @@ def multiple_variances(
                 if rr["row"] is None:
                     continue
                 lvls = rr["levels"]
-                cid = clean_id(e["disp"])
                 chart = jg.forest_plot(
                     labels=[method_lbl],
                     estimates=[rr["row"]["ratio"]],
@@ -1503,7 +1410,7 @@ def multiple_variances(
                     height=220,
                 )
                 report.plot(
-                    f"summaryPlots/varRatioPlot/{cid}",
+                    jasp.safe_slug_id("summaryPlots/varRatioPlot", e["disp"]),
                     f"Variance Ratio Plot — {e['disp']}",
                     chart,
                     width=480,
@@ -1531,7 +1438,6 @@ def multiple_variances(
                     los.append(lo)
                     his.append(hi)
                 if lbls:
-                    cid = clean_id(e["disp"])
                     chart = jg.forest_plot(
                         labels=lbls,
                         estimates=ests,
@@ -1545,7 +1451,7 @@ def multiple_variances(
                         height=max(200, 46 * len(lbls) + 60),
                     )
                     report.plot(
-                        f"summaryPlots/varEstimatePlot/{cid}",
+                        jasp.safe_slug_id("summaryPlots/varEstimatePlot", e["disp"]),
                         f"Variance Estimate Plot — {e['disp']}",
                         chart,
                         width=480,
@@ -1555,9 +1461,9 @@ def multiple_variances(
         if opts.rain_cloud_plot:
             raw_rc = load_indexed_frame(data.select([*opts.dependent, opts.factor]))
             for e in dep_entries:
-                cid = clean_id(e["disp"])
+                pid = jasp.safe_slug_id("summaryPlots/rainCloudPlot", e["disp"])
                 with report.optional(
-                    f"summaryPlots/rainCloudPlot/{cid}",
+                    pid,
                     title=f"Raincloud Plot (Demeaned) — {e['disp']}",
                 ):
                     f_ser = raw_rc.get_column(opts.factor)
@@ -1577,7 +1483,7 @@ def multiple_variances(
                     pairs.sort(key=lambda t: lvls_ord.index(t[0]))
                     demeaned = np.array([yv - means[g] for g, yv, _ in pairs], dtype=np.float64)
                     report.plot(
-                        f"summaryPlots/rainCloudPlot/{cid}",
+                        pid,
                         f"Raincloud Plot (Demeaned) — {e['disp']}",
                         jg.raincloud(
                             [p[0] for p in pairs],
@@ -1620,7 +1526,7 @@ def multiple_variances(
                     jasp.TableColumn(key="pValue", label="p", type="pvalue", symbol="p"),
                 ],
                 rows=n_rows,
-                footnotes=make_footnotes(n_fns),
+                footnotes=jasp.make_footnotes(n_fns),
             )
 
         if opts.qq_plot:
@@ -1631,28 +1537,27 @@ def multiple_variances(
             lvls_ord = sorted_levels(g_all, f_ser)
             for e in dep_entries:
                 y_all = series_to_numeric(raw_qq.get_column(e["col"]))
-                cid_v = clean_id(e["disp"])
                 for lv in lvls_ord:
-                    cid_l = clean_id(lv)
+                    pid = jasp.safe_slug_id("assumptionChecks/qqPlots", f"{e['disp']}_{lv}")
                     vals_g = [
                         (yv, rid)
                         for g, yv, rid in zip(g_all, y_all.tolist(), r_all)
                         if g == lv and math.isfinite(yv)
                     ]
                     with report.optional(
-                        f"assumptionChecks/qqPlots/{cid_v}/{cid_l}",
+                        pid,
                         title=f"Q-Q Plot — {e['disp']} ({lv})",
                     ):
                         if len(vals_g) < 3 or float(np.std([v for v, _ in vals_g], ddof=1)) == 0.0:
                             report.callout(
-                                f"assumptionChecks/qqPlots/{cid_v}/{cid_l}",
+                                pid,
                                 f"Group {lv} has insufficient observations for a Q-Q plot.",
                                 level="warning",
                                 title=f"Q-Q Plot — {e['disp']} ({lv})",
                             )
                         else:
                             report.plot(
-                                f"assumptionChecks/qqPlots/{cid_v}/{cid_l}",
+                                pid,
                                 f"Q-Q Plot — {e['disp']} ({lv})",
                                 jg.qq_plot(
                                     np.array([v for v, _ in vals_g], dtype=np.float64),
@@ -1686,7 +1591,7 @@ def multiple_variances(
         "Test for Equality of Variances",
         columns=main_cols,
         rows=main_rows,
-        footnotes=make_footnotes(main_notes),
+        footnotes=jasp.make_footnotes(main_notes),
     )
 
     want_ci = opts.variance_ci or opts.sd_ci
@@ -1739,7 +1644,7 @@ def multiple_variances(
             "Descriptive Statistics",
             columns=d_cols,
             rows=d_rows,
-            footnotes=make_footnotes(d_fns),
+            footnotes=jasp.make_footnotes(d_fns),
         )
 
     if opts.variance_ratio_ci:
@@ -1772,7 +1677,7 @@ def multiple_variances(
             "Variance Ratio",
             columns=r_cols,
             rows=r_rows,
-            footnotes=make_footnotes(r_fns),
+            footnotes=jasp.make_footnotes(r_fns),
         )
 
     if opts.var_ratio_plot and k == 2:

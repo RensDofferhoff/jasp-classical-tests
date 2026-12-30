@@ -6,20 +6,15 @@ import math
 from typing import Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, Field
 from scipy import stats
 
 import jasp
 
 from ._common import (
     Alternative,
-    coerce_float,
-    coerce_int,
-    coerce_single_str,
+    QmlAlternative,
     dataset_has_columns,
-    make_footnotes,
-    normalize_alternative,
-    normalize_ci_level,
     series_to_factor_labels,
     series_to_numeric,
     sorted_levels,
@@ -29,118 +24,44 @@ from ._common import (
 # ── QML Option Models ─────────────────────────────────────────────────────────
 
 
-class OneSamplePoissonRateOptions(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-
-    input_type: Literal["rawData", "summarized"] = Field(default="rawData", alias="inputType")
-    count: str = ""
-    time: str = ""
-    observed_occurrences: int = Field(default=1, alias="observedOccurrences", ge=0)
-    interval: float = Field(default=1.0, gt=0.0)
-    exact_test: bool = Field(default=True, alias="exactTest")
-    normal_approx: bool = Field(default=False, alias="normalApprox")
-    test_rate: float = Field(default=1.0, alias="testRate", gt=0.0)
-    alternative: Alternative = "two-sided"
-    rate_ci: bool = Field(default=False, alias="rateCi")
-    conf_level: float = Field(default=0.95, alias="confLevel", gt=0.0, lt=1.0)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _coerce(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        out = dict(data)
-        for k in ("count", "time"):
-            if k in out:
-                out[k] = coerce_single_str(out[k])
-        if "alternative" in out:
-            out["alternative"] = normalize_alternative(out["alternative"])
-        for k in ("confLevel", "conf_level"):
-            if k in out:
-                out[k] = normalize_ci_level(out[k])
-        for k in ("observedOccurrences", "observed_occurrences"):
-            if k in out:
-                iv = coerce_int(out[k], 1)
-                if iv is not None:
-                    out[k] = iv
-        for k in ("interval", "testRate", "test_rate"):
-            if k in out:
-                fv = coerce_float(out[k], None)
-                if fv is not None:
-                    out[k] = fv
-        return out
+class OneSamplePoissonRateOptions(jasp.OptionsModel):
+    input_type: Literal["rawData", "summarized"] = "rawData"
+    count: jasp.QmlVar = ""
+    time: jasp.QmlVar = ""
+    observed_occurrences: jasp.QmlInt = Field(default=1, ge=0)
+    interval: jasp.QmlFloat = Field(default=1.0, gt=0.0)
+    exact_test: jasp.QmlBool = True
+    normal_approx: jasp.QmlBool = False
+    test_rate: jasp.QmlFloat = Field(default=1.0, gt=0.0)
+    alternative: QmlAlternative = "two-sided"
+    rate_ci: jasp.QmlBool = False
+    conf_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
 
 
-class TwoSamplePoissonRateOptions(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-
-    input_type: Literal["rawData", "summarized"] = Field(default="rawData", alias="inputType")
-    count: str = ""
-    group: str = ""
-    time: str = ""
-    group_one_name: str = Field(default="", alias="groupOneName")
-    group_one_occurrences: int = Field(default=1, alias="groupOneOccurrences", ge=0)
-    group_one_interval: float = Field(default=1.0, alias="groupOneInterval", gt=0.0)
-    group_two_name: str = Field(default="", alias="groupTwoName")
-    group_two_occurrences: int = Field(default=1, alias="groupTwoOccurrences", ge=0)
-    group_two_interval: float = Field(default=1.0, alias="groupTwoInterval", gt=0.0)
-    test_target: Literal["ratio", "difference"] = Field(
-        default="difference", alias="testTarget"
-    )
-    ratio_ci: bool = Field(default=False, alias="ratioCi")
-    conf_level: float = Field(default=0.95, alias="confLevel", gt=0.0, lt=1.0)
-    ci_method: Literal["exact", "normal"] = Field(default="exact", alias="ciMethod")
-    exact_test: bool = Field(default=True, alias="exactTest")
-    normal_approx: bool = Field(default=False, alias="normalApprox")
-    pooled_se: bool = Field(default=True, alias="pooledSe")
-    test_ratio: float = Field(default=1.0, alias="testRatio", gt=0.0)
-    test_difference: float = Field(default=0.0, alias="testDifference")
-    alternative: Alternative = "two-sided"
-    descriptives: bool = True
-    descriptive_ci: bool = Field(default=False, alias="descriptiveCi")
-    descriptive_conf_level: float = Field(
-        default=0.95, alias="descriptiveConfLevel", gt=0.0, lt=1.0
-    )
-
-    @model_validator(mode="before")
-    @classmethod
-    def _coerce(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        out = dict(data)
-        for k in ("count", "group", "time", "groupOneName", "groupTwoName"):
-            if k in out:
-                out[k] = coerce_single_str(out[k])
-        if "alternative" in out:
-            out["alternative"] = normalize_alternative(out["alternative"])
-        for k in ("confLevel", "conf_level", "descriptiveConfLevel", "descriptive_conf_level"):
-            if k in out:
-                out[k] = normalize_ci_level(out[k])
-        for k in (
-            "groupOneOccurrences",
-            "group_one_occurrences",
-            "groupTwoOccurrences",
-            "group_two_occurrences",
-        ):
-            if k in out:
-                iv = coerce_int(out[k], 1)
-                if iv is not None:
-                    out[k] = iv
-        for k in (
-            "groupOneInterval",
-            "group_one_interval",
-            "groupTwoInterval",
-            "group_two_interval",
-            "testRatio",
-            "test_ratio",
-            "testDifference",
-            "test_difference",
-        ):
-            if k in out:
-                fv = coerce_float(out[k], None)
-                if fv is not None:
-                    out[k] = fv
-        return out
+class TwoSamplePoissonRateOptions(jasp.OptionsModel):
+    input_type: Literal["rawData", "summarized"] = "rawData"
+    count: jasp.QmlVar = ""
+    group: jasp.QmlVar = ""
+    time: jasp.QmlVar = ""
+    group_one_name: jasp.QmlStr = ""
+    group_one_occurrences: jasp.QmlInt = Field(default=1, ge=0)
+    group_one_interval: jasp.QmlFloat = Field(default=1.0, gt=0.0)
+    group_two_name: jasp.QmlStr = ""
+    group_two_occurrences: jasp.QmlInt = Field(default=1, ge=0)
+    group_two_interval: jasp.QmlFloat = Field(default=1.0, gt=0.0)
+    test_target: Literal["ratio", "difference"] = "difference"
+    ratio_ci: jasp.QmlBool = False
+    conf_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    ci_method: Literal["exact", "normal"] = "exact"
+    exact_test: jasp.QmlBool = True
+    normal_approx: jasp.QmlBool = False
+    pooled_se: jasp.QmlBool = True
+    test_ratio: jasp.QmlFloat = Field(default=1.0, gt=0.0)
+    test_difference: jasp.QmlFloat = 0.0
+    alternative: QmlAlternative = "two-sided"
+    descriptives: jasp.QmlBool = True
+    descriptive_ci: jasp.QmlBool = False
+    descriptive_conf_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
 
 
 # ── Exact Poisson Helpers (Matching R `stats::poisson.test`) ──────────────────
@@ -397,7 +318,7 @@ def one_sample_poisson_rate(
         "One-Sample Poisson Rate Test",
         columns=cols,
         rows=rows,
-        footnotes=make_footnotes([alt_text]),
+        footnotes=jasp.make_footnotes([alt_text]),
     )
     return report
 
@@ -789,7 +710,7 @@ def two_sample_poisson_rate(
             "Descriptive Statistics",
             columns=desc_cols,
             rows=d_rows,
-            footnotes=make_footnotes(d_fns),
+            footnotes=jasp.make_footnotes(d_fns),
         )
 
     if is_diff:
@@ -879,6 +800,6 @@ def two_sample_poisson_rate(
         "Two-Sample Poisson Rate Test",
         columns=main_cols,
         rows=main_rows,
-        footnotes=make_footnotes(fns),
+        footnotes=jasp.make_footnotes(fns),
     )
     return report

@@ -8,7 +8,7 @@ from typing import Any, Literal
 import altair as alt
 import numpy as np
 import polars as pl
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, Field
 from scipy import stats
 
 import jasp
@@ -16,10 +16,7 @@ import jasp_graphs as jg
 
 from ._common import (
     Alternative,
-    clean_id,
-    coerce_pairs,
-    coerce_single_str,
-    coerce_str_list,
+    QmlAlternative,
     cohen_d_se_approx,
     dataset_has_columns,
     display_name,
@@ -29,8 +26,6 @@ from ._common import (
     load_indexed_frame,
     mann_whitney_two_sample_test,
     noncentral_t_ci_for_d,
-    normalize_alternative,
-    normalize_ci_level,
     rank_biserial_se_and_ci,
     series_to_factor_labels,
     series_to_numeric,
@@ -50,218 +45,114 @@ NaAction = Literal["perDependent", "perVariable", "listwise"]
 # ── QML Option Models ─────────────────────────────────────────────────────────
 
 
-class OneSampleTestsOptions(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-
-    dependent: list[str] = jasp.Vars(min_numeric_levels=2)
-    test_value: float = Field(default=0.0, alias="testValue")
-    student: bool = True
-    wilcoxon: bool = False
-    z_test: bool = Field(default=False, alias="zTest")
-    z_test_sd: float = Field(default=1.0, alias="zTestSd", gt=0.0)
-    alternative: Alternative = "two-sided"
-    mean_difference: bool = Field(default=False, alias="meanDifference")
-    mean_difference_ci: bool = Field(default=False, alias="meanDifferenceCi")
-    mean_difference_ci_level: float = Field(
-        default=0.95, alias="meanDifferenceCiLevel", gt=0.0, lt=1.0
+class OneSampleTestsOptions(jasp.OptionsModel):
+    dependent: jasp.QmlVars = jasp.Vars(min_numeric_levels=2)
+    test_value: jasp.QmlFloat = 0.0
+    student: jasp.QmlBool = True
+    wilcoxon: jasp.QmlBool = False
+    z_test: jasp.QmlBool = False
+    z_test_sd: jasp.QmlFloat = Field(default=1.0, gt=0.0)
+    alternative: QmlAlternative = "two-sided"
+    mean_difference: jasp.QmlBool = False
+    mean_difference_ci: jasp.QmlBool = False
+    mean_difference_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    effect_size: jasp.QmlBool = False
+    effect_size_ci: jasp.QmlBool = False
+    effect_size_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    descriptives: jasp.QmlBool = False
+    vovk_sellke: jasp.QmlBool = False
+    normality_test: jasp.QmlBool = False
+    qq_plot: jasp.QmlBool = False
+    qq_plot_ci: jasp.QmlBool = False
+    qq_plot_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    descriptives_plot: jasp.QmlBool = False
+    descriptives_plot_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    bar_plot: jasp.QmlBool = False
+    bar_plot_error_type: Literal["ci", "se"] = "ci"
+    bar_plot_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    bar_plot_y_axis_fixed_to_zero: jasp.QmlBool = True
+    raincloud_plot: jasp.QmlBool = False
+    raincloud_horizontal: jasp.QmlBool = Field(
+        default=False, alias="raincloudPlotHorizontal"
     )
-    effect_size: bool = Field(default=False, alias="effectSize")
-    effect_size_ci: bool = Field(default=False, alias="effectSizeCi")
-    effect_size_ci_level: float = Field(
-        default=0.95, alias="effectSizeCiLevel", gt=0.0, lt=1.0
-    )
-    descriptives: bool = False
-    vovk_sellke: bool = Field(default=False, alias="vovkSellke")
-    normality_test: bool = Field(default=False, alias="normalityTest")
-    qq_plot: bool = Field(default=False, alias="qqPlot")
-    qq_plot_ci: bool = Field(default=False, alias="qqPlotCi")
-    qq_plot_ci_level: float = Field(default=0.95, alias="qqPlotCiLevel", gt=0.0, lt=1.0)
-    descriptives_plot: bool = Field(default=False, alias="descriptivesPlot")
-    descriptives_plot_ci_level: float = Field(
-        default=0.95, alias="descriptivesPlotCiLevel", gt=0.0, lt=1.0
-    )
-    bar_plot: bool = Field(default=False, alias="barPlot")
-    bar_plot_error_type: Literal["ci", "se"] = Field(default="ci", alias="barPlotErrorType")
-    bar_plot_ci_level: float = Field(default=0.95, alias="barPlotCiLevel", gt=0.0, lt=1.0)
-    bar_plot_y_axis_fixed_to_zero: bool = Field(
-        default=True, alias="barPlotYAxisFixedToZero"
-    )
-    raincloud_plot: bool = Field(default=False, alias="raincloudPlot")
-    raincloud_horizontal: bool = Field(default=False, alias="raincloudPlotHorizontal")
-    na_action: NaAction = Field(default="perVariable", alias="naAction")
-    plot_width: int = Field(default=420, alias="plotWidth", ge=50, le=4000)
-    plot_height: int = Field(default=300, alias="plotHeight", ge=50, le=4000)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _coerce(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        out = dict(data)
-        if "dependent" in out:
-            out["dependent"] = coerce_str_list(out["dependent"])
-        if "alternative" in out:
-            out["alternative"] = normalize_alternative(out["alternative"])
-        for k in (
-            "meanDifferenceCiLevel",
-            "mean_difference_ci_level",
-            "effectSizeCiLevel",
-            "effect_size_ci_level",
-            "qqPlotCiLevel",
-            "qq_plot_ci_level",
-            "descriptivesPlotCiLevel",
-            "descriptives_plot_ci_level",
-            "barPlotCiLevel",
-            "bar_plot_ci_level",
-        ):
-            if k in out:
-                out[k] = normalize_ci_level(out[k])
-        return out
+    na_action: NaAction = "perVariable"
+    plot_width: jasp.QmlInt = Field(default=420, ge=50, le=4000)
+    plot_height: jasp.QmlInt = Field(default=300, ge=50, le=4000)
 
 
-class IndependentSamplesTestsOptions(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-
-    dependent: list[str] = jasp.Vars(min_numeric_levels=2)
-    group: str = jasp.Var(min_levels=2, max_levels=2)
-    student: bool = False
-    welch: bool = True
-    mann_whitney: bool = Field(default=False, alias="mannWhitneyU")
-    alternative: Alternative = "two-sided"
-    mean_difference: bool = Field(default=False, alias="meanDifference")
-    mean_difference_ci: bool = Field(default=False, alias="meanDifferenceCi")
-    mean_difference_ci_level: float = Field(
-        default=0.95, alias="meanDifferenceCiLevel", gt=0.0, lt=1.0
+class IndependentSamplesTestsOptions(jasp.OptionsModel):
+    dependent: jasp.QmlVars = jasp.Vars(min_numeric_levels=2)
+    group: jasp.QmlVar = jasp.Var(min_levels=2, max_levels=2)
+    student: jasp.QmlBool = False
+    welch: jasp.QmlBool = True
+    mann_whitney: jasp.QmlBool = Field(default=False, alias="mannWhitneyU")
+    alternative: QmlAlternative = "two-sided"
+    mean_difference: jasp.QmlBool = False
+    mean_difference_ci: jasp.QmlBool = False
+    mean_difference_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    effect_size: jasp.QmlBool = False
+    effect_size_type: EffectSizeType = "cohen"
+    effect_size_ci: jasp.QmlBool = False
+    effect_size_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    descriptives: jasp.QmlBool = False
+    vovk_sellke: jasp.QmlBool = False
+    normality_test: jasp.QmlBool = False
+    equality_of_variances: jasp.QmlBool = Field(
+        default=False, alias="equalityOfVariancesTest"
     )
-    effect_size: bool = Field(default=False, alias="effectSize")
-    effect_size_type: EffectSizeType = Field(default="cohen", alias="effectSizeType")
-    effect_size_ci: bool = Field(default=False, alias="effectSizeCi")
-    effect_size_ci_level: float = Field(
-        default=0.95, alias="effectSizeCiLevel", gt=0.0, lt=1.0
-    )
-    descriptives: bool = False
-    vovk_sellke: bool = Field(default=False, alias="vovkSellke")
-    normality_test: bool = Field(default=False, alias="normalityTest")
-    equality_of_variances: bool = Field(default=False, alias="equalityOfVariancesTest")
     equality_of_variances_type: EqualityTestType = Field(
         default="brownForsythe", alias="equalityOfVariancesTestType"
     )
-    qq_plot: bool = Field(default=False, alias="qqPlot")
-    qq_plot_ci: bool = Field(default=False, alias="qqPlotCi")
-    qq_plot_ci_level: float = Field(default=0.95, alias="qqPlotCiLevel", gt=0.0, lt=1.0)
-    descriptives_plot: bool = Field(default=False, alias="descriptivesPlot")
-    descriptives_plot_ci_level: float = Field(
-        default=0.95, alias="descriptivesPlotCiLevel", gt=0.0, lt=1.0
+    qq_plot: jasp.QmlBool = False
+    qq_plot_ci: jasp.QmlBool = False
+    qq_plot_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    descriptives_plot: jasp.QmlBool = False
+    descriptives_plot_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    bar_plot: jasp.QmlBool = False
+    bar_plot_error_type: Literal["ci", "se"] = "ci"
+    bar_plot_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    bar_plot_y_axis_fixed_to_zero: jasp.QmlBool = True
+    raincloud_plot: jasp.QmlBool = False
+    raincloud_horizontal: jasp.QmlBool = Field(
+        default=False, alias="raincloudPlotHorizontal"
     )
-    bar_plot: bool = Field(default=False, alias="barPlot")
-    bar_plot_error_type: Literal["ci", "se"] = Field(default="ci", alias="barPlotErrorType")
-    bar_plot_ci_level: float = Field(default=0.95, alias="barPlotCiLevel", gt=0.0, lt=1.0)
-    bar_plot_y_axis_fixed_to_zero: bool = Field(
-        default=True, alias="barPlotYAxisFixedToZero"
-    )
-    raincloud_plot: bool = Field(default=False, alias="raincloudPlot")
-    raincloud_horizontal: bool = Field(default=False, alias="raincloudPlotHorizontal")
-    na_action: NaAction = Field(default="perDependent", alias="naAction")
-    plot_width: int = Field(default=350, alias="plotWidth", ge=50, le=4000)
-    plot_height: int = Field(default=300, alias="plotHeight", ge=50, le=4000)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _coerce(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        out = dict(data)
-        if "dependent" in out:
-            out["dependent"] = coerce_str_list(out["dependent"])
-        if "group" in out:
-            out["group"] = coerce_single_str(out["group"])
-        if "alternative" in out:
-            out["alternative"] = normalize_alternative(out["alternative"])
-        for k in (
-            "meanDifferenceCiLevel",
-            "mean_difference_ci_level",
-            "effectSizeCiLevel",
-            "effect_size_ci_level",
-            "qqPlotCiLevel",
-            "qq_plot_ci_level",
-            "descriptivesPlotCiLevel",
-            "descriptives_plot_ci_level",
-            "barPlotCiLevel",
-            "bar_plot_ci_level",
-        ):
-            if k in out:
-                out[k] = normalize_ci_level(out[k])
-        return out
+    na_action: NaAction = "perDependent"
+    plot_width: jasp.QmlInt = Field(default=350, ge=50, le=4000)
+    plot_height: jasp.QmlInt = Field(default=300, ge=50, le=4000)
 
 
-class PairedSamplesTestsOptions(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-
-    pairs: list[tuple[str, str]] = Field(default_factory=list)
-    student: bool = True
-    wilcoxon: bool = False
-    alternative: Alternative = "two-sided"
-    mean_difference: bool = Field(default=False, alias="meanDifference")
-    mean_difference_ci: bool = Field(default=False, alias="meanDifferenceCi")
-    mean_difference_ci_level: float = Field(
-        default=0.95, alias="meanDifferenceCiLevel", gt=0.0, lt=1.0
-    )
-    effect_size: bool = Field(default=False, alias="effectSize")
-    effect_size_correction: bool = Field(default=False, alias="effectSizeCorrection")
-    effect_size_ci: bool = Field(default=False, alias="effectSizeCi")
-    effect_size_ci_level: float = Field(
-        default=0.95, alias="effectSizeCiLevel", gt=0.0, lt=1.0
-    )
-    descriptives: bool = False
-    vovk_sellke: bool = Field(default=False, alias="vovkSellke")
-    normality_test: bool = Field(default=False, alias="normalityTest")
-    qq_plot: bool = Field(default=False, alias="qqPlot")
-    qq_plot_ci: bool = Field(default=False, alias="qqPlotCi")
-    qq_plot_ci_level: float = Field(default=0.95, alias="qqPlotCiLevel", gt=0.0, lt=1.0)
-    descriptives_plot: bool = Field(default=False, alias="descriptivesPlot")
-    descriptives_plot_ci_level: float = Field(
-        default=0.95, alias="descriptivesPlotCiLevel", gt=0.0, lt=1.0
-    )
-    bar_plot: bool = Field(default=False, alias="barPlot")
-    bar_plot_error_type: Literal["ci", "se"] = Field(default="ci", alias="barPlotErrorType")
-    bar_plot_ci_level: float = Field(default=0.95, alias="barPlotCiLevel", gt=0.0, lt=1.0)
-    bar_plot_y_axis_fixed_to_zero: bool = Field(
-        default=True, alias="barPlotYAxisFixedToZero"
-    )
-    raincloud_plot: bool = Field(default=False, alias="raincloudPlot")
-    difference_raincloud_plot: bool = Field(default=False, alias="differenceRaincloudPlot")
-    difference_raincloud_horizontal: bool = Field(
+class PairedSamplesTestsOptions(jasp.OptionsModel):
+    pairs: jasp.QmlPairs = Field(default_factory=list)
+    student: jasp.QmlBool = True
+    wilcoxon: jasp.QmlBool = False
+    alternative: QmlAlternative = "two-sided"
+    mean_difference: jasp.QmlBool = False
+    mean_difference_ci: jasp.QmlBool = False
+    mean_difference_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    effect_size: jasp.QmlBool = False
+    effect_size_correction: jasp.QmlBool = False
+    effect_size_ci: jasp.QmlBool = False
+    effect_size_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    descriptives: jasp.QmlBool = False
+    vovk_sellke: jasp.QmlBool = False
+    normality_test: jasp.QmlBool = False
+    qq_plot: jasp.QmlBool = False
+    qq_plot_ci: jasp.QmlBool = False
+    qq_plot_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    descriptives_plot: jasp.QmlBool = False
+    descriptives_plot_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    bar_plot: jasp.QmlBool = False
+    bar_plot_error_type: Literal["ci", "se"] = "ci"
+    bar_plot_ci_level: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    bar_plot_y_axis_fixed_to_zero: jasp.QmlBool = True
+    raincloud_plot: jasp.QmlBool = False
+    difference_raincloud_plot: jasp.QmlBool = False
+    difference_raincloud_horizontal: jasp.QmlBool = Field(
         default=False, alias="differenceRaincloudPlotHorizontal"
     )
-    na_action: NaAction = Field(default="perDependent", alias="naAction")
-    plot_width: int = Field(default=350, alias="plotWidth", ge=50, le=4000)
-    plot_height: int = Field(default=300, alias="plotHeight", ge=50, le=4000)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _coerce(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        out = dict(data)
-        if "pairs" in out:
-            out["pairs"] = coerce_pairs(out["pairs"])
-        if "alternative" in out:
-            out["alternative"] = normalize_alternative(out["alternative"])
-        for k in (
-            "meanDifferenceCiLevel",
-            "mean_difference_ci_level",
-            "effectSizeCiLevel",
-            "effect_size_ci_level",
-            "qqPlotCiLevel",
-            "qq_plot_ci_level",
-            "descriptivesPlotCiLevel",
-            "descriptives_plot_ci_level",
-            "barPlotCiLevel",
-            "bar_plot_ci_level",
-        ):
-            if k in out:
-                out[k] = normalize_ci_level(out[k])
-        return out
+    na_action: NaAction = "perDependent"
+    plot_width: jasp.QmlInt = Field(default=350, ge=50, le=4000)
+    plot_height: jasp.QmlInt = Field(default=300, ge=50, le=4000)
 
 
 # ── Result Models ─────────────────────────────────────────────────────────────
@@ -915,9 +806,8 @@ def one_sample_tests(data: jasp.Dataset, opts: OneSampleTestsOptions) -> jasp.Re
 
     if opts.descriptives_plot:
         for s in summaries:
-            cid = clean_id(s.disp)
             report.plot(
-                f"plots/descriptives/{cid}",
+                jasp.safe_slug_id("plots/descriptives", s.disp),
                 f"Descriptives Plot — {s.disp}",
                 _one_sample_descriptives_chart(
                     s, opts.test_value, opts.descriptives_plot_ci_level
@@ -928,9 +818,8 @@ def one_sample_tests(data: jasp.Dataset, opts: OneSampleTestsOptions) -> jasp.Re
 
     if opts.bar_plot:
         for s in summaries:
-            cid = clean_id(s.disp)
             report.plot(
-                f"plots/bar/{cid}",
+                jasp.safe_slug_id("plots/bar", s.disp),
                 f"Bar Plot — {s.disp}",
                 _one_sample_bar_chart(
                     s,
@@ -947,15 +836,15 @@ def one_sample_tests(data: jasp.Dataset, opts: OneSampleTestsOptions) -> jasp.Re
         lw_cols = list(opts.dependent) if use_listwise else None
         raw_qq = load_indexed_frame(sub, lw_cols)
         for s in summaries:
-            cid = clean_id(s.disp)
-            with report.optional(f"plots/qq/{cid}", title=f"Q-Q Plot — {s.disp}"):
+            pid = jasp.safe_slug_id("plots/qq", s.disp)
+            with report.optional(pid, title=f"Q-Q Plot — {s.disp}"):
                 arr = series_to_numeric(raw_qq.get_column(s.var))
                 rids_all = raw_qq.get_column("_row_id").to_list()
                 mask = np.isfinite(arr)
                 vals = arr[mask]
                 rids = [r for r, ok in zip(rids_all, mask.tolist()) if ok]
                 report.plot(
-                    f"plots/qq/{cid}",
+                    pid,
                     f"Q-Q Plot — {s.disp}",
                     jg.qq_plot(
                         vals - s.mean,
@@ -973,15 +862,15 @@ def one_sample_tests(data: jasp.Dataset, opts: OneSampleTestsOptions) -> jasp.Re
         lw_cols = list(opts.dependent) if use_listwise else None
         raw_rc = load_indexed_frame(sub, lw_cols)
         for s in summaries:
-            cid = clean_id(s.disp)
-            with report.optional(f"plots/raincloud/{cid}", title=f"Raincloud Plot — {s.disp}"):
+            pid = jasp.safe_slug_id("plots/raincloud", s.disp)
+            with report.optional(pid, title=f"Raincloud Plot — {s.disp}"):
                 arr = series_to_numeric(raw_rc.get_column(s.var))
                 rids_all = raw_rc.get_column("_row_id").to_list()
                 mask = np.isfinite(arr)
                 vals = arr[mask]
                 rids = [r for r, ok in zip(rids_all, mask.tolist()) if ok]
                 report.plot(
-                    f"plots/raincloud/{cid}",
+                    pid,
                     f"Raincloud Plot — {s.disp}",
                     jg.raincloud(
                         [s.disp] * len(vals),
@@ -1604,7 +1493,7 @@ def independent_samples_tests(
             ):
                 main_footnotes.append(
                     jasp.Footnote(
-                        id=f"fn_mw_conf_{clean_id(var_disp)}",
+                        id=jasp.safe_slug_id("fn_mw_conf", var_disp),
                         text=f"Sample size too small for desired confidence level. Using {t_res.used_conf_level * 100:.1f}% instead.",
                     )
                 )
@@ -1617,7 +1506,7 @@ def independent_samples_tests(
                 )
                 main_footnotes.append(
                     jasp.Footnote(
-                        id=f"fn_eq_{clean_id(var_disp)}",
+                        id=jasp.safe_slug_id("fn_eq", var_disp),
                         text=f"{eq_name} test is significant (p < .05), suggesting a violation of the equal variance assumption.",
                         target=jasp.FootnoteTarget(row=row_idx, col="p"),
                     )
@@ -1760,9 +1649,8 @@ def independent_samples_tests(
 
     if opts.descriptives_plot:
         for split in splits:
-            cid = clean_id(split.var_disp)
             report.plot(
-                f"plots/descriptives/{cid}",
+                jasp.safe_slug_id("plots/descriptives", split.var_disp),
                 f"Descriptives Plot — {split.var_disp}",
                 _indep_descriptives_chart(split, opts.descriptives_plot_ci_level),
                 width=420,
@@ -1771,9 +1659,8 @@ def independent_samples_tests(
 
     if opts.bar_plot:
         for split in splits:
-            cid = clean_id(split.var_disp)
             report.plot(
-                f"plots/bar/{cid}",
+                jasp.safe_slug_id("plots/bar", split.var_disp),
                 f"Bar Plot — {split.var_disp}",
                 _indep_bar_chart(
                     split,
@@ -1790,8 +1677,8 @@ def independent_samples_tests(
         lw_cols = list(opts.dependent) if use_listwise else None
         raw_qq = load_indexed_frame(sub, lw_cols)
         for split in splits:
-            cid = clean_id(split.var_disp)
-            with report.optional(f"plots/qq/{cid}", title=f"Q-Q Plot — {split.var_disp}"):
+            pid = jasp.safe_slug_id("plots/qq", split.var_disp)
+            with report.optional(pid, title=f"Q-Q Plot — {split.var_disp}"):
                 g_all = series_to_factor_labels(raw_qq.get_column(split.group_col))
                 v_all = series_to_numeric(raw_qq.get_column(split.var))
                 rids_all = raw_qq.get_column("_row_id").to_list()
@@ -1803,7 +1690,7 @@ def independent_samples_tests(
                     resid_list.append(v - (split.mean1 if g == split.level1 else split.mean2))
                     rids_out.append(r)
                 report.plot(
-                    f"plots/qq/{cid}",
+                    pid,
                     f"Q-Q Plot — {split.var_disp}",
                     jg.qq_plot(
                         np.array(resid_list, dtype=np.float64),
@@ -1821,8 +1708,8 @@ def independent_samples_tests(
         lw_cols = list(opts.dependent) if use_listwise else None
         raw_rc = load_indexed_frame(sub, lw_cols)
         for split in splits:
-            cid = clean_id(split.var_disp)
-            with report.optional(f"plots/raincloud/{cid}", title=f"Raincloud Plot — {split.var_disp}"):
+            pid = jasp.safe_slug_id("plots/raincloud", split.var_disp)
+            with report.optional(pid, title=f"Raincloud Plot — {split.var_disp}"):
                 g_all = series_to_factor_labels(raw_rc.get_column(split.group_col))
                 v_all = series_to_numeric(raw_rc.get_column(split.var))
                 rids_all = raw_rc.get_column("_row_id").to_list()
@@ -1836,7 +1723,7 @@ def independent_samples_tests(
                 vs_out = [p[1] for p in rc_pairs]
                 rids_out = [p[2] for p in rc_pairs]
                 report.plot(
-                    f"plots/raincloud/{cid}",
+                    pid,
                     f"Raincloud Plot — {split.var_disp}",
                     jg.raincloud(
                         gs_out,
@@ -2465,9 +2352,8 @@ def paired_samples_tests(
 
     if opts.descriptives_plot:
         for s in summaries:
-            pair_id = f"{clean_id(s.v1_disp)}_{clean_id(s.v2_disp)}"
             report.plot(
-                f"plots/descriptives/{pair_id}",
+                jasp.safe_slug_id("plots/descriptives", f"{s.v1_disp}_{s.v2_disp}"),
                 f"Descriptives Plot — {s.v1_disp} - {s.v2_disp}",
                 _pair_descriptives_chart(s, opts.descriptives_plot_ci_level),
                 width=420,
@@ -2476,9 +2362,8 @@ def paired_samples_tests(
 
     if opts.bar_plot:
         for s in summaries:
-            pair_id = f"{clean_id(s.v1_disp)}_{clean_id(s.v2_disp)}"
             report.plot(
-                f"plots/bar/{pair_id}",
+                jasp.safe_slug_id("plots/bar", f"{s.v1_disp}_{s.v2_disp}"),
                 f"Bar Plot — {s.v1_disp} - {s.v2_disp}",
                 _pair_bar_chart(
                     s,
@@ -2495,9 +2380,9 @@ def paired_samples_tests(
         lw_cols = list(all_cols) if use_listwise else None
         raw_qq = load_indexed_frame(sub, lw_cols)
         for s in summaries:
-            pair_id = f"{clean_id(s.v1_disp)}_{clean_id(s.v2_disp)}"
+            pid = jasp.safe_slug_id("plots/qq", f"{s.v1_disp}_{s.v2_disp}")
             with report.optional(
-                f"plots/qq/{pair_id}", title=f"Q-Q Plot — {s.v1_disp} - {s.v2_disp}"
+                pid, title=f"Q-Q Plot — {s.v1_disp} - {s.v2_disp}"
             ):
                 x0 = series_to_numeric(raw_qq.get_column(s.v1))
                 y0 = series_to_numeric(raw_qq.get_column(s.v2))
@@ -2505,7 +2390,7 @@ def paired_samples_tests(
                 ok = np.isfinite(x0) & np.isfinite(y0)
                 rids = [r for r, f in zip(rids_all, ok.tolist()) if f]
                 report.plot(
-                    f"plots/qq/{pair_id}",
+                    pid,
                     f"Q-Q Plot — {s.v1_disp} - {s.v2_disp}",
                     jg.qq_plot(
                         x0[ok] - y0[ok],
@@ -2523,7 +2408,7 @@ def paired_samples_tests(
         lw_cols = list(all_cols) if use_listwise else None
         raw_rc = load_indexed_frame(sub, lw_cols)
         for s in summaries:
-            pair_id = f"{clean_id(s.v1_disp)}_{clean_id(s.v2_disp)}"
+            pair_txt = f"{s.v1_disp}_{s.v2_disp}"
             lbl = f"{s.v1_disp} - {s.v2_disp}"
             x0 = series_to_numeric(raw_rc.get_column(s.v1))
             y0 = series_to_numeric(raw_rc.get_column(s.v2))
@@ -2534,11 +2419,12 @@ def paired_samples_tests(
             rids = [r for r, f in zip(rids_all, ok.tolist()) if f]
 
             if opts.raincloud_plot:
+                pid_rc = jasp.safe_slug_id("plots/raincloud", pair_txt)
                 with report.optional(
-                    f"plots/raincloud/{pair_id}", title=f"Raincloud Plot — {lbl}"
+                    pid_rc, title=f"Raincloud Plot — {lbl}"
                 ):
                     report.plot(
-                        f"plots/raincloud/{pair_id}",
+                        pid_rc,
                         f"Raincloud Plot — {lbl}",
                         jg.raincloud(
                             [s.v1_disp] * len(x_arr) + [s.v2_disp] * len(y_arr),
@@ -2555,12 +2441,13 @@ def paired_samples_tests(
                     )
 
             if opts.difference_raincloud_plot:
+                pid_diff = jasp.safe_slug_id("plots/raincloud_diff", pair_txt)
                 with report.optional(
-                    f"plots/raincloud_diff/{pair_id}",
+                    pid_diff,
                     title=f"Raincloud Difference Plot — {lbl}",
                 ):
                     report.plot(
-                        f"plots/raincloud_diff/{pair_id}",
+                        pid_diff,
                         f"Raincloud Difference Plot — {lbl}",
                         jg.raincloud(
                             [lbl] * len(x_arr),
