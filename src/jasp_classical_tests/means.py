@@ -21,12 +21,13 @@ from ._common import (
     dataset_has_columns,
     display_name,
     hedges_j,
-    hodges_lehmann_one_sample,
-    hodges_lehmann_two_sample,
+    levene_test,
     load_indexed_frame,
     mann_whitney_two_sample_test,
     noncentral_t_ci_for_d,
     rank_biserial_se_and_ci,
+    safe_corrcoef_pair,
+    safe_mean_and_std,
     series_to_factor_labels,
     series_to_numeric,
     shapiro_wilk_safe,
@@ -287,14 +288,14 @@ def _extract_one_sample_array(
     n = len(x)
     if n < 2:
         raise ValueError(f"Variable '{disp}' requires at least 2 finite observations (got {n}).")
-    sd = float(np.std(x, ddof=1))
+    mean_v, sd = safe_mean_and_std(x, ddof=1)
     if sd == 0.0:
         raise ValueError(f"Variable '{disp}' has zero variance.")
     summary = OneSampleSummary(
         var=var,
         disp=disp,
         n=n,
-        mean=float(np.mean(x)),
+        mean=mean_v,
         sd=sd,
         se=sd / math.sqrt(n),
     )
@@ -932,8 +933,8 @@ def _extract_two_groups_arrays(
             f"Variable '{var_disp}' requires at least 2 finite observations per group."
         )
 
-    sd1 = float(np.std(x, ddof=1))
-    sd2 = float(np.std(y, ddof=1))
+    mean1, sd1 = safe_mean_and_std(x, ddof=1)
+    mean2, sd2 = safe_mean_and_std(y, ddof=1)
     if sd1 == 0.0 or sd2 == 0.0:
         raise ValueError(f"The variance in '{var_disp}' is equal to 0 after grouping on '{group_disp}'.")
     split = GroupSplit(
@@ -945,8 +946,8 @@ def _extract_two_groups_arrays(
         level2=l2,
         n1=len(x),
         n2=len(y),
-        mean1=float(np.mean(x)),
-        mean2=float(np.mean(y)),
+        mean1=mean1,
+        mean2=mean2,
         sd1=sd1,
         sd2=sd2,
         se1=sd1 / math.sqrt(len(x)),
@@ -1170,13 +1171,13 @@ def _fit_indep_eq_var_step(
         sub.display_name(group),
         listwise_vars=list(listwise_vars) if listwise_vars else None,
     )
-    center = "mean" if test_type == "levene" else "median"
-    res = stats.levene(x, y, center=center)
+    center: Literal["mean", "median"] = "mean" if test_type == "levene" else "median"
+    res = levene_test(x, y, center=center)
     return {
-        "F": float(res.statistic),
-        "df1": 1.0,
-        "df2": float(len(x) + len(y) - 2),
-        "p": float(res.pvalue),
+        "F": res.statistic,
+        "df1": res.df1,
+        "df2": res.df2,
+        "p": res.pvalue,
     }
 
 
@@ -1793,20 +1794,22 @@ def _extract_pair_arrays(
             f"Pair ('{v1_disp}', '{v2_disp}') requires at least 2 complete finite observations (got {n})."
         )
     diff = x - y
-    sd1 = float(np.std(x, ddof=1))
-    sd2 = float(np.std(y, ddof=1))
-    sd_d = float(np.std(diff, ddof=1))
+    mean1, sd1 = safe_mean_and_std(x, ddof=1)
+    mean2, sd2 = safe_mean_and_std(y, ddof=1)
+    mean_d, sd_d = safe_mean_and_std(diff, ddof=1)
     if sd_d == 0.0:
         raise ValueError(f"Difference between '{v1_disp}' and '{v2_disp}' has zero variance.")
-    corr = float(np.corrcoef(x, y)[0, 1]) if (sd1 > 0.0 and sd2 > 0.0) else float("nan")
+    corr = safe_corrcoef_pair(x, y) if (sd1 > 0.0 and sd2 > 0.0) else float("nan")
 
-    subj_mean = 0.5 * (x + y)
-    grand_mean = float(np.mean(subj_mean))
+    subj_mean = 0.5 * x + 0.5 * y
+    grand_mean, _ = safe_mean_and_std(subj_mean, ddof=1)
     norm_x = x - subj_mean + grand_mean
     norm_y = y - subj_mean + grand_mean
     morey_factor = math.sqrt(2.0)
-    morey_se1 = float(np.std(norm_x, ddof=1)) * morey_factor / math.sqrt(n)
-    morey_se2 = float(np.std(norm_y, ddof=1)) * morey_factor / math.sqrt(n)
+    _, norm_sd1 = safe_mean_and_std(norm_x, ddof=1)
+    _, norm_sd2 = safe_mean_and_std(norm_y, ddof=1)
+    morey_se1 = norm_sd1 * morey_factor / math.sqrt(n)
+    morey_se2 = norm_sd2 * morey_factor / math.sqrt(n)
 
     summary = PairSummary(
         v1=v1,
@@ -1814,13 +1817,13 @@ def _extract_pair_arrays(
         v1_disp=v1_disp,
         v2_disp=v2_disp,
         n=n,
-        mean1=float(np.mean(x)),
+        mean1=mean1,
         sd1=sd1,
         se1=sd1 / math.sqrt(n),
-        mean2=float(np.mean(y)),
+        mean2=mean2,
         sd2=sd2,
         se2=sd2 / math.sqrt(n),
-        mean_diff=float(np.mean(diff)),
+        mean_diff=mean_d,
         sd_diff=sd_d,
         se_diff=sd_d / math.sqrt(n),
         corr=corr,
@@ -1993,10 +1996,9 @@ def _extract_paired_marginal_desc_step(
     n = len(x)
     if n == 0:
         return {"n": 0, "mean": float("nan"), "sd": float("nan"), "se": float("nan"), "cv": float("nan")}
-    mean_v = float(np.mean(x))
+    mean_v, sd_v = safe_mean_and_std(x, ddof=1)
     if n == 1:
         return {"n": 1, "mean": mean_v, "sd": float("nan"), "se": float("nan"), "cv": float("nan")}
-    sd_v = float(np.std(x, ddof=1))
     se_v = sd_v / math.sqrt(n)
     cv_v = (sd_v / mean_v) if mean_v != 0.0 else float("nan")
     return {"n": n, "mean": mean_v, "sd": sd_v, "se": se_v, "cv": cv_v}
@@ -2050,22 +2052,20 @@ def _pair_bar_chart(
     ci_level: float,
     fix_zero: bool,
 ) -> Any:
-    if error_type == "se":
-        half1, half2 = summary.morey_se1, summary.morey_se2
-        lbl = "± SE"
-    else:
-        crit = float(stats.t.ppf(0.5 + 0.5 * ci_level, df=max(summary.n - 1, 1)))
-        half1, half2 = crit * summary.morey_se1, crit * summary.morey_se2
-        lbl = f"{int(round(ci_level * 100))}% CI"
-    return jg.bar_plot(
-        groups=[summary.v1_disp, summary.v2_disp],
-        estimates=[summary.mean1, summary.mean2],
-        ci_lower=[summary.mean1 - half1, summary.mean2 - half2],
-        ci_upper=[summary.mean1 + half1, summary.mean2 + half2],
+    return jg.pair_bar_chart(
+        summary.v1_disp,
+        summary.v2_disp,
+        summary.mean1,
+        summary.mean2,
+        summary.morey_se1,
+        summary.morey_se2,
+        summary.n,
+        error_type=error_type,
+        ci_level=ci_level,
+        fix_zero=fix_zero,
         group_label="Measure",
         value_label=f"{summary.v1_disp} - {summary.v2_disp}",
-        interval_label=lbl,
-        fix_zero=fix_zero,
+        se_label="± SE",
         width=420,
         height=300,
     )

@@ -11,6 +11,7 @@ from scipy import optimize, stats
 
 import jasp
 import jasp_graphs as jg
+from jasp_stats import bca_ci_from_samples, levene_test, safe_mean_and_std, safe_std, safe_var
 
 from ._common import (
     Alternative,
@@ -150,26 +151,6 @@ def _bonett_variance_ci(
     return (lo, hi)
 
 
-def _boot_norm_inter(t_arr: np.ndarray, alpha_val: float) -> float:
-    """Normal-scale order-statistic interpolation matching `boot:::norm.inter`."""
-    tstar = np.sort(t_arr[np.isfinite(t_arr)])
-    r_cnt = len(tstar)
-    rk = (r_cnt + 1) * float(alpha_val)
-    k = int(math.trunc(rk))
-    if k <= 0:
-        return float(tstar[0])
-    if k >= r_cnt:
-        return float(tstar[r_cnt - 1])
-    if float(k) == rk:
-        return float(tstar[k - 1])
-    z_a = float(stats.norm.ppf(alpha_val))
-    z_k = float(stats.norm.ppf(k / (r_cnt + 1)))
-    z_k1 = float(stats.norm.ppf((k + 1) / (r_cnt + 1)))
-    tk = float(tstar[k - 1])
-    tk1 = float(tstar[k])
-    return float(tk + (z_a - z_k) / (z_k1 - z_k) * (tk1 - tk))
-
-
 def _bca_bootstrap_variance_ci(
     x: np.ndarray,
     conf_level: float,
@@ -182,7 +163,7 @@ def _bca_bootstrap_variance_ci(
     n = len(x)
     if n < 3:
         raise ValueError("Bootstrap variance CI requires at least 3 observations.")
-    t0 = float(np.var(x, ddof=1))
+    t0 = safe_var(x, ddof=1)
     rng = np.random.default_rng(int(seed))
 
     boot_vals = np.empty(n_boot, dtype=np.float64)
@@ -223,33 +204,12 @@ def _bca_bootstrap_variance_ci(
         inf_vals = (n - 1.0) * (float(np.mean(jack_vals)) - jack_vals)
 
     eff_conf = conf_level if alternative == "two-sided" else 1.0 - 2.0 * (1.0 - conf_level)
-    alpha = 1.0 - eff_conf
-    q_lo = 0.5 * alpha
-    q_hi = 1.0 - 0.5 * alpha
-
-    prop_less = float(np.mean(valid < t0))
-    if 0.0 < prop_less < 1.0:
-        w = float(stats.norm.ppf(prop_less))
-        denom = 6.0 * (float(np.sum(inf_vals**2)) ** 1.5)
-        a = float(np.sum(inf_vals**3)) / denom if denom > 1e-15 else 0.0
-        za_lo = float(stats.norm.ppf(q_lo))
-        za_hi = float(stats.norm.ppf(q_hi))
-        d_lo = 1.0 - a * (w + za_lo)
-        d_hi = 1.0 - a * (w + za_hi)
-        if abs(d_lo) > 1e-12 and abs(d_hi) > 1e-12:
-            p_lo = float(stats.norm.cdf(w + (w + za_lo) / d_lo))
-            p_hi = float(stats.norm.cdf(w + (w + za_hi) / d_hi))
-            lo = _boot_norm_inter(valid, p_lo)
-            hi = _boot_norm_inter(valid, p_hi)
-            if not (math.isfinite(lo) and math.isfinite(hi) and lo <= hi):
-                lo = _boot_norm_inter(valid, q_lo)
-                hi = _boot_norm_inter(valid, q_hi)
-        else:
-            lo = _boot_norm_inter(valid, q_lo)
-            hi = _boot_norm_inter(valid, q_hi)
-    else:
-        lo = _boot_norm_inter(valid, q_lo)
-        hi = _boot_norm_inter(valid, q_hi)
+    denom = 6.0 * (float(np.sum(inf_vals**2)) ** 1.5)
+    acc = float(np.sum(inf_vals**3)) / denom if denom > 1e-15 else 0.0
+    res_bca = bca_ci_from_samples(
+        t0, valid, ci_level=eff_conf, method="bca", acceleration_override=acc
+    )
+    lo, hi = res_bca.ci_lower, res_bca.ci_upper
 
     if alternative == "greater":
         return (lo, float("inf"))
@@ -867,14 +827,15 @@ def _mv_group_stats_raw_step(
     out: list[dict[str, Any]] = []
     for lv, g in zip(levels, groups):
         n = len(g)
-        v = float(np.var(g, ddof=1)) if n >= 2 else float("nan")
+        mean_g, sd_g = safe_mean_and_std(g, ddof=1)
+        v = safe_var(g, ddof=1) if n >= 2 else float("nan")
         out.append(
             {
                 "group": lv,
                 "n": int(n),
-                "mean": float(np.mean(g)) if n >= 1 else float("nan"),
+                "mean": mean_g,
                 "var": v,
-                "sd": math.sqrt(v) if math.isfinite(v) else float("nan"),
+                "sd": sd_g if n >= 2 else float("nan"),
             }
         )
     return out
@@ -971,15 +932,14 @@ def _mv_single_test_raw_step(
         return {"row": None, "note": "F-test is only available for 2 groups."}
 
     if test_kind == "levene":
-        res_lev = stats.levene(*groups, center="median")
-        n_tot = sum(len(g) for g in groups)
+        res_lev = levene_test(*groups, center="median")
         return {
             "row": {
                 "test": "Levene's",
-                "stat": float(res_lev.statistic),
-                "df1": int(k - 1),
-                "df2": int(n_tot - k),
-                "p": float(res_lev.pvalue),
+                "stat": res_lev.statistic,
+                "df1": int(res_lev.df1),
+                "df2": int(res_lev.df2),
+                "p": res_lev.pvalue,
             },
             "note": None,
         }

@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import functools
 import math
 from typing import Any, Literal
 
-import altair as alt
 import numpy as np
 import polars as pl
 from pydantic import Field
@@ -14,6 +12,20 @@ from scipy import stats
 
 import jasp
 import jasp_graphs as jg
+from jasp_stats import (
+    correlation_ci,
+    energy_normality_test,
+    multivariate_shapiro,
+    partial_corr_one,
+    residualize_pair,
+    royston_test,
+    safe_corrcoef_matrix,
+    safe_corrcoef_pair,
+    safe_cov_pair,
+    safe_mean_and_std,
+    safe_std,
+    spearman_p_value,
+)
 
 from ._common import (
     Alternative,
@@ -121,196 +133,12 @@ class MultipleCorrelationsOptions(jasp.OptionsModel):
 
 
 # ── Shared Correlation Math Helpers ───────────────────────────────────────────
+# Shared R-parity helpers (`spearman_p_value`, `correlation_ci`, `partial_corr_one`,
+# `residualize_pair`, `safe_corrcoef_pair`, `safe_corrcoef_matrix`, `safe_cov_pair`,
+# `safe_std`, `safe_mean_and_std`) are imported from `jasp_stats` above.
 
-
-@functools.lru_cache(maxsize=16)
-def _spearman_s_counts(n: int) -> tuple[int, tuple[tuple[int, int], ...]]:
-    """Exact permutation distribution counts of Spearman `S = sum(d^2)` for `3 <= n <= 9`."""
-    dp: dict[int, dict[int, int]] = {0: {0: 1}}
-    for i in range(n):
-        ndp: dict[int, dict[int, int]] = {}
-        for mask, sdict in dp.items():
-            for j in range(n):
-                if not (mask & (1 << j)):
-                    nm = mask | (1 << j)
-                    d2 = (i - j) * (i - j)
-                    tgt = ndp.get(nm)
-                    if tgt is None:
-                        tgt = {}
-                        ndp[nm] = tgt
-                    for s, cnt in sdict.items():
-                        ns = s + d2
-                        tgt[ns] = tgt.get(ns, 0) + cnt
-        dp = ndp
-    full = (1 << n) - 1
-    items = tuple(sorted(dp[full].items()))
-    tot = sum(cnt for _, cnt in items)
-    return tot, items
-
-
-def _prho_as89_ge(js: int, n: int) -> float:
-    """Best & Roberts (1975) Algorithm AS 89 upper-tail P(S >= js) for tie-free 10 <= n <= 1290 (matches R prho.c)."""
-    n3 = float(n) * (float(n) * float(n) - 1.0)
-    if js <= 0:
-        return 1.0
-    if js > round(n3 / 3.0):
-        return 0.0
-    b = 1.0 / float(n)
-    x = (6.0 * (float(js) - 1.0)) / n3 - 1.0
-    u = x * math.sqrt(float(n) - 1.0)
-    y = u * u
-    c1 = 0.2274
-    c2 = 0.2531
-    c3 = 0.1745
-    c4 = -0.0758
-    c5 = 0.1033
-    c6 = 0.3932
-    c7 = -0.0879
-    c8 = -0.0151
-    c9 = 0.0072
-    c10 = -0.0831
-    c11 = 0.0131
-    c12 = -0.00046
-    t1 = b * (c1 + b * (c2 + c3 * b))
-    t2 = y * b * (c4 + b * (c5 + c6 * b))
-    t3 = (y ** 2) * (b ** 2) * (c7 + c8 * b)
-    t4 = (y ** 3) * (b ** 2) * (c9 + c10 * b)
-    t5 = (y ** 4) * (b ** 3) * c11 + (y ** 5) * (b ** 3) * c12
-    p = float(stats.norm.sf(u)) + u * math.exp(-0.5 * y) * (t1 + t2 + t3 + t4 + t5)
-    return min(max(p, 0.0), 1.0)
-
-
-def _spearman_p_value(
-    rho: float,
-    n: int,
-    alternative: Alternative = "two-sided",
-    *,
-    has_ties: bool = False,
-) -> float:
-    """Spearman p-value matching R `stats::cor.test` (exact PRHO for n<=9, AS 89 for 10<=n<=1290)."""
-    if not math.isfinite(rho) or n < 3:
-        return float("nan")
-
-    if not has_ties and 3 <= n <= 9:
-        s_obs = int(round(n * (n * n - 1) * (1.0 - rho) / 6.0))
-        tot, items = _spearman_s_counts(n)
-        p_greater = sum(cnt for s, cnt in items if s <= s_obs) / tot
-        p_less = sum(cnt for s, cnt in items if s >= s_obs) / tot
-        if alternative == "greater":
-            return float(min(1.0, p_greater))
-        if alternative == "less":
-            return float(min(1.0, p_less))
-        return float(min(1.0, 2.0 * min(p_greater, p_less)))
-
-    if abs(rho) >= 1.0:
-        if alternative == "two-sided":
-            return 0.0
-        if (alternative == "greater" and rho > 0.0) or (alternative == "less" and rho < 0.0):
-            return 0.0
-        return 1.0
-
-    if not has_ties and 10 <= n <= 1290:
-        n3 = float(n) * (float(n) * float(n) - 1.0)
-        q = n3 * (1.0 - rho) / 6.0
-        # R's cor.test passes round(q) + 2*lower.tail to C_pRho (AS 89 evaluates P(S >= js))
-        js_le = int(round(q)) + 2
-        js_ge = int(round(q))
-        p_le = 1.0 - _prho_as89_ge(js_le, n)
-        p_ge = _prho_as89_ge(js_ge, n)
-        if alternative == "greater":
-            return min(max(p_le, 0.0), 1.0)
-        if alternative == "less":
-            return min(max(p_ge, 0.0), 1.0)
-        p_tail = p_ge if q > n3 / 6.0 else p_le
-        return min(max(2.0 * p_tail, 0.0), 1.0)
-
-    t_stat = rho * math.sqrt((n - 2.0) / max(1.0 - rho * rho, 1e-15))
-    if alternative == "greater":
-        return float(stats.t.sf(t_stat, df=n - 2))
-    if alternative == "less":
-        return float(stats.t.cdf(t_stat, df=n - 2))
-    return float(2.0 * stats.t.sf(abs(t_stat), df=n - 2))
-
-
-def _corr_fisher_ci(
-    obs_cor: float, n: int, alternative: Alternative = "two-sided", conf_level: float = 0.95
-) -> tuple[float, float]:
-    """Fisher-z normal-approximation CI matching `.corrFisherCi`."""
-    if not math.isfinite(obs_cor) or n < 4:
-        return (float("nan"), float("nan"))
-    if abs(obs_cor) >= 1.0:
-        b = 1.0 if obs_cor > 0.0 else -1.0
-        if alternative == "greater":
-            return (b, 1.0)
-        if alternative == "less":
-            return (-1.0, b)
-        return (b, b)
-
-    z_cor = math.atanh(obs_cor)
-    se = 1.0 / math.sqrt(n - 3)
-    alpha = 1.0 - conf_level
-    if alternative == "two-sided":
-        z = float(stats.norm.isf(alpha / 2.0))
-        return (math.tanh(z_cor - z * se), math.tanh(z_cor + z * se))
-    if alternative == "less":
-        z = float(stats.norm.isf(alpha))
-        return (-1.0, math.tanh(z_cor + z * se))
-    z = float(stats.norm.isf(alpha))
-    return (math.tanh(z_cor - z * se), 1.0)
-
-
-def _concordance_vector(x: np.ndarray, y: np.ndarray) -> np.ndarray:
-    n = len(x)
-    if n < 2:
-        return np.zeros(n, dtype=np.float64)
-    out = np.zeros(n, dtype=np.float64)
-    block = 256
-    for s in range(0, n, block):
-        jasp.check_cancelled()
-        e = min(s + block, n)
-        dx = x[s:e, None] - x[None, :]
-        dy = y[s:e, None] - y[None, :]
-        out[s:e] = np.sum(np.sign(dx) * np.sign(dy), axis=1)
-    return out
-
-
-def _correlation_ci(
-    r: float,
-    n: int,
-    *,
-    x: np.ndarray | None = None,
-    y: np.ndarray | None = None,
-    method: Literal["pearson", "spearman", "kendall"] = "pearson",
-    ci_level: float = 0.95,
-    alternative: Alternative = "two-sided",
-) -> tuple[float, float]:
-    if not math.isfinite(r) or n < 4:
-        return (float("nan"), float("nan"))
-    if method in ("pearson", "spearman"):
-        return _corr_fisher_ci(r, n, alternative, ci_level)
-    assert x is not None and y is not None
-    alpha = 1.0 - ci_level
-    z_crit = float(
-        stats.norm.ppf(1.0 - alpha / 2.0)
-        if alternative == "two-sided"
-        else stats.norm.ppf(1.0 - alpha)
-    )
-    conc = _concordance_vector(x, y)
-    sigma_sq = (
-        (2.0 * (n - 2) * float(np.var(conc, ddof=1)) / (n * (n - 1)) + 1.0 - r * r)
-        * 2.0
-        / (n * (n - 1))
-    )
-    if not math.isfinite(sigma_sq) or sigma_sq < 0.0:
-        return (float("nan"), float("nan"))
-    se = math.sqrt(sigma_sq)
-    lo = max(-1.0, r - z_crit * se)
-    up = min(1.0, r + z_crit * se)
-    if alternative == "greater":
-        up = 1.0
-    elif alternative == "less":
-        lo = -1.0
-    return (float(lo), float(up))
+# Backward-compatible private alias used by unit tests
+_spearman_p_value = spearman_p_value
 
 
 def _one_cor_effect_size_se(r: float, n: int, method: str) -> float:
@@ -350,7 +178,12 @@ def _percentile_ci(
 
 
 def _validate_numeric_cols(
-    df: pl.DataFrame, cols: list[str], min_obs: int, disp_map: dict[str, str]
+    df: pl.DataFrame,
+    cols: list[str],
+    min_obs: int,
+    disp_map: dict[str, str],
+    *,
+    allow_zero_variance: bool = False,
 ) -> None:
     for c in cols:
         arr = series_to_numeric(df.get_column(c))
@@ -361,7 +194,7 @@ def _validate_numeric_cols(
             raise ValueError(
                 f"Variable '{disp_map[c]}' requires at least {min_obs} observations."
             )
-        if float(np.std(fin, ddof=1)) == 0.0:
+        if not allow_zero_variance and safe_std(fin, ddof=1) == 0.0:
             raise ValueError(f"Variable '{disp_map[c]}' has zero variance.")
 
 
@@ -398,7 +231,7 @@ def _one_corr_compute_step(
         res_s = stats.spearmanr(x, y)
         r = float(res_s.statistic)
         has_ties = len(np.unique(x)) < n or len(np.unique(y)) < n
-        p = _spearman_p_value(r, n, alternative=alternative, has_ties=has_ties)
+        p = spearman_p_value(r, n, alternative=alternative, has_ties=has_ties)
     else:
         res_k = stats.kendalltau(x, y, variant="b", alternative=alternative)
         r = float(res_k.statistic)
@@ -451,10 +284,10 @@ def _one_corr_bootstrap_impl(
             jasp.check_cancelled()
         idx = rng.integers(0, n, size=n)
         xb, yb = x[idx], y[idx]
-        if float(np.std(xb, ddof=1)) == 0.0 or float(np.std(yb, ddof=1)) == 0.0:
+        if safe_std(xb, ddof=1) == 0.0 or safe_std(yb, ddof=1) == 0.0:
             continue
         if method == "pearson":
-            est[i] = float(np.corrcoef(xb, yb)[0, 1])
+            est[i] = safe_corrcoef_pair(xb, yb)
         elif method == "spearman":
             est[i] = float(stats.spearmanr(xb, yb).statistic)
         else:
@@ -518,7 +351,7 @@ def one_correlation(data: jasp.Dataset, opts: OneCorrelationOptions) -> jasp.Rep
     v1, v2 = opts.first_variable, opts.second_variable
     sub = data.select([v1, v2])
     disp_map = {v1: display_name(data, v1), v2: display_name(data, v2)}
-    _validate_numeric_cols(sub.to_polars(), [v1, v2], 3, disp_map)
+    _validate_numeric_cols(sub.to_polars(), [v1, v2], 3, disp_map, allow_zero_variance=True)
 
     fns: list[str] = [
         {
@@ -572,8 +405,12 @@ def one_correlation(data: jasp.Dataset, opts: OneCorrelationOptions) -> jasp.Rep
                         draws, opts.alternative, opts.ci_level
                     )
                 elif m == "pearson":
-                    r_obj["lowerCi"], r_obj["upperCi"] = _corr_fisher_ci(
-                        mr["r"], mr["n"], opts.alternative, opts.ci_level
+                    r_obj["lowerCi"], r_obj["upperCi"] = correlation_ci(
+                        mr["r"],
+                        mr["n"],
+                        method="pearson",
+                        ci_level=opts.ci_level,
+                        alternative=opts.alternative,
                     )
                 else:
                     r_obj["lowerCi"] = None
@@ -686,11 +523,11 @@ def _two_cor_independent_step(
             raise ValueError("Each group needs at least 4 complete observations.")
         xg = x_all[idx]
         yg = y_all[idx]
-        if float(np.std(xg, ddof=1)) == 0.0 or float(np.std(yg, ddof=1)) == 0.0:
+        if safe_std(xg, ddof=1) == 0.0 or safe_std(yg, ddof=1) == 0.0:
             raise ValueError(
                 f"Group '{lv}' has zero variance in {sub.display_name(v1)} or {sub.display_name(v2)}."
             )
-        r_g = max(min(float(np.corrcoef(xg, yg)[0, 1]), 1.0), -1.0)
+        r_g = safe_corrcoef_pair(xg, yg)
         groups.append((len(xg), r_g))
 
     (n1, r1), (n2, r2) = groups
@@ -704,8 +541,8 @@ def _two_cor_independent_step(
     u2 = math.tanh(_atanh_ieee(r2) + z_alpha * math.sqrt(1.0 / (n2 - 3)))
     diff_lo, diff_hi = _safe_diff_ci(r1, r2, l1, u1, l2, u2)
 
-    ci1 = _corr_fisher_ci(r1, n1, alternative, ci_level)
-    ci2 = _corr_fisher_ci(r2, n2, alternative, ci_level)
+    ci1 = correlation_ci(r1, n1, method="pearson", ci_level=ci_level, alternative=alternative)
+    ci2 = correlation_ci(r2, n2, method="pearson", ci_level=ci_level, alternative=alternative)
     return {
         "rows": [
             {"kind": "group", "level": lvls[0], "n": n1, "est": r1, "z": None, "p": None, "lowerCi": ci1[0], "upperCi": ci1[1]},
@@ -734,10 +571,10 @@ def _two_cor_dependent_step(
     n = mat.shape[0]
     if n < 4:
         raise ValueError("At least 4 complete observations are required.")
-    if any(float(np.std(mat[:, j], ddof=1)) == 0.0 for j in range(mat.shape[1])):
+    if any(safe_std(mat[:, j], ddof=1) == 0.0 for j in range(mat.shape[1])):
         raise ValueError("One or more variables have zero variance after removing missing values.")
 
-    cmat = np.clip(np.corrcoef(mat, rowvar=False), -1.0, 1.0)
+    cmat = safe_corrcoef_matrix(mat)
     z_x = float(stats.norm.isf((1.0 - ci_level) / 2.0)) * math.sqrt(1.0 / (n - 3))
 
     if overlapping:
@@ -794,8 +631,8 @@ def _two_cor_dependent_step(
         pair1, pair2 = (0, 1), (2, 3)
         note = "Steiger's (1980) z-test and Zou's (2007) confidence interval for the difference between two non-overlapping correlations."
 
-    ci1 = _corr_fisher_ci(r1, n, alternative, ci_level)
-    ci2 = _corr_fisher_ci(r2, n, alternative, ci_level)
+    ci1 = correlation_ci(r1, n, method="pearson", ci_level=ci_level, alternative=alternative)
+    ci2 = correlation_ci(r2, n, method="pearson", ci_level=ci_level, alternative=alternative)
     return {
         "rows": [
             {"kind": "pair", "pair": pair1, "n": n, "est": r1, "z": None, "p": None, "lowerCi": ci1[0], "upperCi": ci1[1]},
@@ -804,10 +641,6 @@ def _two_cor_dependent_step(
         ],
         "footnotes": [note],
     }
-
-
-def atanh_safe(r: float) -> float:
-    return math.atanh(max(min(r, 1.0 - 1e-15), -1.0 + 1e-15))
 
 
 @jasp.analysis("twoCorrelations", options_model=TwoCorrelationsOptions)
@@ -975,114 +808,23 @@ def two_correlations(data: jasp.Dataset, opts: TwoCorrelationsOptions) -> jasp.R
 # ── Multiple Correlations (`multipleCorrelations`) ────────────────────────────
 
 
-def _residualize_pair(
-    x: np.ndarray, y: np.ndarray, z_mat: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    x_z = np.column_stack([np.ones(len(x), dtype=np.float64), z_mat])
-    bx, *_ = np.linalg.lstsq(x_z, x, rcond=None)
-    by, *_ = np.linalg.lstsq(x_z, y, rcond=None)
-    return x - x_z @ bx, y - x_z @ by
-
-
-def _partial_corr_one(
-    x: np.ndarray,
-    y: np.ndarray,
-    z_mat: np.ndarray,
-    method: Literal["pearson", "spearman", "kendall"],
-    alternative: Alternative,
-) -> tuple[float, float, float, float, float]:
-    n = len(x)
-    gp = z_mat.shape[1]
-    cov_raw = float(np.cov(x, y, ddof=1)[0, 1]) if n >= 2 else float("nan")
-    if n <= gp + 2:
-        return (float("nan"), float("nan"), cov_raw, float("nan"), float("nan"))
-    mat = np.column_stack([x, y, z_mat])
-    if method == "pearson":
-        rmat = np.corrcoef(mat, rowvar=False)
-    elif method == "spearman":
-        mr = np.column_stack([stats.rankdata(mat[:, j]) for j in range(mat.shape[1])])
-        rmat = np.corrcoef(mr, rowvar=False)
-    else:
-        k = mat.shape[1]
-        rmat = np.eye(k, dtype=np.float64)
-        for a in range(k):
-            for b in range(a + 1, k):
-                tau, _ = stats.kendalltau(mat[:, a], mat[:, b], variant="b")
-                if not math.isfinite(tau):
-                    return (float("nan"), float("nan"), cov_raw, float("nan"), float("nan"))
-                rmat[a, b] = tau
-                rmat[b, a] = tau
-
-    if not np.all(np.isfinite(rmat)):
-        return (float("nan"), float("nan"), cov_raw, float("nan"), float("nan"))
-    try:
-        pmat = np.linalg.inv(rmat)
-    except np.linalg.LinAlgError:
-        pmat = np.linalg.pinv(rmat)
-    denom = math.sqrt(max(float(pmat[0, 0] * pmat[1, 1]), 0.0))
-    if denom <= 0.0 or not math.isfinite(denom):
-        return (float("nan"), float("nan"), cov_raw, float("nan"), float("nan"))
-    r_val = max(min(float(-pmat[0, 1] / denom), 1.0), -1.0)
-
-    p_val = float("nan")
-    if method in ("pearson", "spearman"):
-        df_p = n - 2 - gp
-        if df_p > 0:
-            if abs(r_val) >= 1.0:
-                if alternative == "two-sided":
-                    p_val = 0.0
-                elif (alternative == "greater" and r_val > 0.0) or (
-                    alternative == "less" and r_val < 0.0
-                ):
-                    p_val = 0.0
-                else:
-                    p_val = 1.0
-            else:
-                t_stat = r_val * math.sqrt(df_p / (1.0 - r_val * r_val))
-                if alternative == "greater":
-                    p_val = float(stats.t.sf(t_stat, df=df_p))
-                elif alternative == "less":
-                    p_val = float(stats.t.cdf(t_stat, df=df_p))
-                else:
-                    p_val = float(2.0 * stats.t.sf(abs(t_stat), df=df_p))
-    else:
-        n_eff = n - gp
-        if n_eff >= 2:
-            sd = math.sqrt(2.0 * (2.0 * n_eff + 5.0) / (9.0 * n_eff * (n_eff - 1.0)))
-            z_stat = r_val / sd if sd > 0.0 else float("nan")
-            if math.isfinite(z_stat):
-                if alternative == "greater":
-                    p_val = float(stats.norm.sf(z_stat))
-                elif alternative == "less":
-                    p_val = float(stats.norm.cdf(z_stat))
-                else:
-                    p_val = float(2.0 * stats.norm.cdf(-abs(z_stat)))
-
-    fish_z = float(math.atanh(r_val)) if abs(r_val) < 1.0 else float("nan")
-    se_eff = (
-        math.sqrt(1.0 / (n - 3 - gp))
-        if (method == "pearson" and n - 3 - gp > 0)
-        else float("nan")
-    )
-    return (r_val, p_val, cov_raw, fish_z, se_eff)
-
-
 @jasp.step(cache="auto")
 def _multivariate_shapiro(mat: np.ndarray) -> tuple[float, float]:
-    from jasp_stats import multivariate_shapiro
-
     return multivariate_shapiro(mat)
 
 
 @jasp.step(cache="auto")
 def _royston_test(mat: np.ndarray) -> tuple[float, float]:
-    from jasp_stats import royston_test
-
     return royston_test(mat)
 
 
 @jasp.step(cache="auto")
 def _mardia_test(mat: np.ndarray) -> dict[str, float]:
+    """Mardia's multivariate skewness & kurtosis using sample covariance (`ddof=1`).
+
+    Intentionally kept local (rather than `jasp_stats.mardia_test`, which uses `ddof=0` MLE
+    covariance matching `MVN::mvn`) to preserve exact parity with Classic JASP correlations.
+    """
     mat = mat[np.all(np.isfinite(mat), axis=1)]
     n, p = mat.shape
     if n < 5 or p < 2:
@@ -1112,103 +854,9 @@ def _mardia_test(mat: np.ndarray) -> dict[str, float]:
 
 @jasp.step(cache="always")
 def _energy_normality_test(mat: np.ndarray, b_reps: int = 150) -> tuple[float, float]:
-    mat = mat[np.all(np.isfinite(mat), axis=1)]
-    n, d = mat.shape
-    if n < 5 or d < 1:
-        return (float("nan"), float("nan"))
-    s_mat = np.cov(mat, rowvar=False)
-    evals, evecs = np.linalg.eigh(np.atleast_2d(s_mat))
-    if np.any(evals <= 1e-10):
-        return (float("nan"), float("nan"))
-    inv_sqrt = (evecs / np.sqrt(evals)) @ evecs.T
-    z = (mat - np.mean(mat, axis=0)) @ inv_sqrt
-    rng = np.random.default_rng(1)
-
-    def _stat(z_arr: np.ndarray) -> float:
-        d1 = z_arr[:, None, :] - z_arr[None, :, :]
-        t1 = float(np.mean(np.sqrt(np.sum(d1**2, axis=2))))
-        rz = rng.normal(size=z_arr.shape)
-        d2 = z_arr[:, None, :] - rz[None, :, :]
-        t2 = float(np.mean(np.sqrt(np.sum(d2**2, axis=2))))
-        return float(n) * (2.0 * t2 - t1)
-
-    obs = _stat(z)
-    ge_count = 0
-    for _ in range(b_reps):
-        jasp.check_cancelled()
-        if _stat(rng.normal(size=(n, d))) >= obs:
-            ge_count += 1
-    return (float(obs), float((1.0 + ge_count) / (b_reps + 1.0)))
-
-
-def _cor_pair_core(
-    x: np.ndarray,
-    y: np.ndarray,
-    z_mat: np.ndarray | None,
-    rids: np.ndarray,
-    methods: tuple[str, ...],
-    alternative: Alternative,
-) -> dict[str, Any]:
-    if z_mat is None:
-        ok = np.isfinite(x) & np.isfinite(y)
-        xv, yv, zv = x[ok], y[ok], None
-    else:
-        ok = np.isfinite(x) & np.isfinite(y) & np.all(np.isfinite(z_mat), axis=1)
-        xv, yv, zv = x[ok], y[ok], z_mat[ok, :]
-    rv = rids[ok]
-    n = len(xv)
-    valid_pair = n >= 3 and float(np.std(xv, ddof=1)) > 0.0 and float(np.std(yv, ddof=1)) > 0.0
-    pair_cov = float(np.cov(xv, yv, ddof=1)[0, 1]) if valid_pair else float("nan")
-
-    m_res: dict[str, dict[str, float]] = {}
-    for m in methods:
-        jasp.check_cancelled()
-        r_val = float("nan")
-        p_val = float("nan")
-        cov_val = pair_cov
-        fish_z = float("nan")
-        se_eff = float("nan")
-        if valid_pair:
-            if zv is None:
-                if m == "pearson":
-                    res_p = stats.pearsonr(xv, yv, alternative=alternative)
-                    r_val, p_val = float(res_p.statistic), float(res_p.pvalue)
-                elif m == "spearman":
-                    res_s = stats.spearmanr(xv, yv)
-                    r_val = float(res_s.statistic)
-                    has_ties = len(np.unique(xv)) < n or len(np.unique(yv)) < n
-                    p_val = _spearman_p_value(r_val, n, alternative=alternative, has_ties=has_ties)
-                else:
-                    res_k = stats.kendalltau(xv, yv, variant="b", alternative=alternative)
-                    r_val, p_val = float(res_k.statistic), float(res_k.pvalue)
-                if math.isfinite(r_val) and abs(r_val) < 1.0:
-                    fish_z = float(math.atanh(r_val))
-                se_eff = _one_cor_effect_size_se(r_val, n, m)
-            else:
-                r_val, p_val, cov_val, fish_z, se_eff = _partial_corr_one(
-                    xv, yv, zv, m, alternative  # type: ignore[arg-type]
-                )
-        m_res[m] = {
-            "r": r_val,
-            "p": p_val,
-            "vsmpr": vovk_sellke_mpr(p_val),
-            "cov": cov_val,
-            "effect_size": fish_z,
-            "se_effect_size": se_eff,
-        }
-
-    px, py = _residualize_pair(xv, yv, zv) if (zv is not None and n >= 3) else (xv, yv)
-    return {
-        "n": int(n),
-        "cov": pair_cov,
-        "x": xv,
-        "y": yv,
-        "Z": zv,
-        "plot_x": px,
-        "plot_y": py,
-        "row_ids": rv,
-        "methods": m_res,
-    }
+    return energy_normality_test(
+        mat, B=b_reps, seed=1, check_cancelled=jasp.check_cancelled
+    )
 
 
 @jasp.step(cache="auto")
@@ -1257,9 +905,9 @@ def _mc_pair_data_step(
         xv, yv, zv = x[ok], y[ok], z_mat[ok, :]
     rv = rids[ok]
     n = len(xv)
-    valid_pair = n >= 3 and float(np.std(xv, ddof=1)) > 0.0 and float(np.std(yv, ddof=1)) > 0.0
-    pair_cov = float(np.cov(xv, yv, ddof=1)[0, 1]) if valid_pair else float("nan")
-    px, py = _residualize_pair(xv, yv, zv) if (zv is not None and n >= 3) else (xv, yv)
+    valid_pair = n >= 3 and safe_std(xv, ddof=1) > 0.0 and safe_std(yv, ddof=1) > 0.0
+    pair_cov = safe_cov_pair(xv, yv, ddof=1) if valid_pair else float("nan")
+    px, py = residualize_pair(xv, yv, zv) if (zv is not None and n >= 3) else (xv, yv)
     return {
         "n": int(n),
         "cov": pair_cov,
@@ -1298,7 +946,7 @@ def _mc_pair_method_step(
                 res_s = stats.spearmanr(xv, yv)
                 r_val = float(res_s.statistic)
                 has_ties = len(np.unique(xv)) < n or len(np.unique(yv)) < n
-                p_val = _spearman_p_value(r_val, n, alternative=alternative, has_ties=has_ties)
+                p_val = spearman_p_value(r_val, n, alternative=alternative, has_ties=has_ties)
             else:
                 res_k = stats.kendalltau(xv, yv, variant="b", alternative=alternative)
                 r_val, p_val = float(res_k.statistic), float(res_k.pvalue)
@@ -1306,8 +954,15 @@ def _mc_pair_method_step(
                 fish_z = float(math.atanh(r_val))
             se_eff = _one_cor_effect_size_se(r_val, n, method)
         else:
-            r_val, p_val, cov_val, fish_z, se_eff = _partial_corr_one(
-                xv, yv, zv, method, alternative  # type: ignore[arg-type]
+            pc = partial_corr_one(
+                xv, yv, zv, method=method, alternative=alternative  # type: ignore[arg-type]
+            )
+            r_val, p_val, cov_val, fish_z, se_eff = (
+                pc.r,
+                pc.pvalue,
+                pc.cov_raw,
+                pc.fisher_z,
+                pc.fisher_z_se,
             )
     return {
         "r": r_val,
@@ -1320,12 +975,12 @@ def _mc_pair_method_step(
 
 
 def _stat_cor_vec(x: np.ndarray, y: np.ndarray, z_mat: np.ndarray | None, method: str) -> float:
-    if len(x) < 3 or float(np.std(x, ddof=1)) <= 0.0 or float(np.std(y, ddof=1)) <= 0.0:
+    if len(x) < 3 or safe_std(x, ddof=1) <= 0.0 or safe_std(y, ddof=1) <= 0.0:
         return float("nan")
     if z_mat is not None:
-        return _partial_corr_one(x, y, z_mat, method, "two-sided")[0]  # type: ignore[arg-type]
+        return partial_corr_one(x, y, z_mat, method=method, alternative="two-sided").r  # type: ignore[arg-type]
     if method == "pearson":
-        return float(np.corrcoef(x, y)[0, 1])
+        return safe_corrcoef_pair(x, y)
     if method == "spearman":
         return float(stats.spearmanr(x, y).statistic)
     return float(stats.kendalltau(x, y, variant="b").statistic)
@@ -1366,7 +1021,7 @@ def _mc_pair_analytic_ci_step(
 ) -> tuple[float, float]:
     if has_partial:
         return (float("nan"), float("nan"))
-    return _correlation_ci(
+    return correlation_ci(
         method_res["r"],
         int(pair_data["n"]),
         x=pair_data["x"],
@@ -1375,95 +1030,6 @@ def _mc_pair_analytic_ci_step(
         ci_level=ci_level,
         alternative=alternative,
     )
-
-
-def _correlation_matrix_grid(
-    columns: list[np.ndarray],
-    var_labels: list[str],
-    *,
-    show_density: bool = True,
-    stat_mat: np.ndarray | None = None,
-    stat_prefix: str = "r",
-    cell_size: int = 145,
-) -> alt.VConcatChart | None:
-    p = len(columns)
-    if p < 2:
-        return None
-    max_p = min(p, 6)
-    labels = [jg.decode_label(lbl) for lbl in var_labels[:max_p]]
-    vrows: list[alt.HConcatChart] = []
-    for i in range(max_p):
-        hcells: list[alt.Chart | alt.LayerChart] = []
-        for j in range(max_p):
-            if i == j:
-                vals = np.asarray(columns[i], dtype=np.float64)
-                vals = vals[np.isfinite(vals)]
-                if show_density and len(vals) >= 3 and float(np.ptp(vals)) > 0.0:
-                    edges_i = (
-                        jg.histogram_bin_edges(vals, bin_width_type="sturges")[0]
-                        if len(vals) >= 2 and float(np.std(vals, ddof=1)) > 0.0
-                        else None
-                    )
-                    hcells.append(
-                        jg.histogram(
-                            vals,
-                            bin_edges=edges_i,
-                            show_density_curve=True,
-                            x_label=labels[i] if i == max_p - 1 else "",
-                            y_label="Density" if j == 0 else "",
-                            width=cell_size,
-                            height=cell_size,
-                        )
-                    )
-                else:
-                    hcells.append(
-                        alt.Chart(pl.DataFrame([{"lbl": labels[i]}]))
-                        .mark_text(fontSize=11, fontWeight="bold")
-                        .encode(text="lbl:N")
-                        .properties(width=cell_size, height=cell_size)
-                    )
-            elif i > j:
-                xv = np.asarray(columns[j], dtype=np.float64)
-                yv = np.asarray(columns[i], dtype=np.float64)
-                ok = np.isfinite(xv) & np.isfinite(yv)
-                xc, yc = xv[ok], yv[ok]
-                if len(xc) < 3:
-                    hcells.append(
-                        alt.Chart(pl.DataFrame([{"lbl": "n < 3"}]))
-                        .mark_text(fontSize=10)
-                        .encode(text="lbl:N")
-                        .properties(width=cell_size, height=cell_size)
-                    )
-                else:
-                    ax_x = labels[j] if i == max_p - 1 else ""
-                    ax_y = labels[i] if j == 0 else ""
-                    pt_df = pl.DataFrame({"x": xc.tolist(), "y": yc.tolist()})
-                    x_e = alt.X("x:Q", title=ax_x, scale=alt.Scale(zero=False))
-                    y_e = alt.Y("y:Q", title=ax_y, scale=alt.Scale(zero=False))
-                    sub_layers: list[alt.Chart] = [
-                        alt.Chart(pt_df).mark_circle(size=22, opacity=0.6).encode(x=x_e, y=y_e)
-                    ]
-                    if float(np.ptp(xc)) > 0.0:
-                        slope, inter = np.polyfit(xc, yc, 1)
-                        gx = [float(xc.min()), float(xc.max())]
-                        gy = [float(inter + slope * gx[0]), float(inter + slope * gx[1])]
-                        sub_layers.append(
-                            alt.Chart(pl.DataFrame({"x": gx, "y": gy}))
-                            .mark_line(strokeWidth=1.5)
-                            .encode(x=x_e, y=y_e)
-                        )
-                    hcells.append(alt.layer(*sub_layers).properties(width=cell_size, height=cell_size))
-            else:
-                val = float(stat_mat[i, j]) if stat_mat is not None else float("nan")
-                txt = f"{stat_prefix} = {val:.3f}" if math.isfinite(val) else "NA"
-                hcells.append(
-                    alt.Chart(pl.DataFrame([{"lbl": txt}]))
-                    .mark_text(fontSize=11)
-                    .encode(text="lbl:N")
-                    .properties(width=cell_size, height=cell_size)
-                )
-        vrows.append(alt.hconcat(*hcells))
-    return alt.vconcat(*vrows).resolve_scale(x="independent", y="independent")
 
 
 @jasp.analysis(
@@ -1762,8 +1328,7 @@ def multiple_correlations(
             vals = core["raw_cols"][col]
             vals = vals[np.isfinite(vals)]
             n_c = len(vals)
-            mn = float(np.mean(vals)) if n_c > 0 else float("nan")
-            sd = float(np.std(vals, ddof=1)) if n_c > 1 else float("nan")
+            mn, sd = safe_mean_and_std(vals, ddof=1)
             se = sd / math.sqrt(n_c) if n_c > 1 and math.isfinite(sd) else float("nan")
             d_rows.append({"var": disp_map[col], "N": n_c, "mean": mn, "SD": sd, "SE": se})
         report.table(
@@ -1971,7 +1536,7 @@ def multiple_correlations(
                     r_ij = pairs[f"{i}:{j}"]["methods"][m_first]["r"]
                     smat[i, j] = r_ij
                     smat[j, i] = r_ij
-            grid_sp = _correlation_matrix_grid(
+            grid_sp = jg.correlation_matrix_grid(
                 [core["cols"][v] for v in vars_list],
                 disp_vars,
                 show_density=opts.scatter_plot_density,

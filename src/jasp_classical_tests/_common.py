@@ -9,7 +9,7 @@ import altair as alt
 import numpy as np
 import polars as pl
 from pydantic import BeforeValidator
-from scipy import optimize, stats
+from scipy import stats
 
 import jasp
 import jasp_graphs as jg
@@ -18,11 +18,20 @@ from jasp_stats import (
     Alternative,
     cohen_d_se_approx,
     hedges_j,
+    hodges_lehmann_one_sample as _hl_one_sample,
+    hodges_lehmann_two_sample as _hl_two_sample,
+    levene_test,
+    mann_whitney_u_test,
     noncentral_t_ci_for_d,
     rank_biserial_se_and_ci,
+    safe_corrcoef_pair,
+    safe_mean_and_std,
+    safe_std,
+    safe_var,
     shapiro_wilk_safe,
     t_ci,
     vovk_sellke_mpr,
+    wilcoxon_signed_rank_test,
     z_ci,
 )
 
@@ -76,54 +85,8 @@ def dataset_has_columns(data: jasp.Dataset | None, cols: Sequence[str]) -> bool:
     return all(c in avail for c in clean)
 
 
-def format_level_value(val: Any) -> str:
-    """Format a factor level cleanly (`0`/`1` ints without `.0`, strings intact)."""
-    if val is None:
-        return ""
-    if isinstance(val, bool):
-        return "TRUE" if val else "FALSE"
-    if isinstance(val, (int, np.integer)):
-        return str(int(val))
-    if isinstance(val, (float, np.floating)):
-        fv = float(val)
-        if math.isfinite(fv) and fv.is_integer():
-            return str(int(fv))
-        return f"{fv:g}"
-    return str(val)
-
-
-def series_to_factor_labels(series: pl.Series) -> list[str | None]:
-    """Convert any Polars Series into clean string factor labels (preserving None for nulls)."""
-    if series.dtype in (
-        pl.Int8,
-        pl.Int16,
-        pl.Int32,
-        pl.Int64,
-        pl.UInt8,
-        pl.UInt16,
-        pl.UInt32,
-        pl.UInt64,
-    ):
-        return [None if v is None else str(int(v)) for v in series.to_list()]
-
-    if series.dtype in (pl.Float32, pl.Float64):
-        vals = series.cast(pl.Float64).to_list()
-        finite_vals = [v for v in vals if v is not None and math.isfinite(v)]
-        all_int = all(v == int(v) for v in finite_vals)
-        out: list[str | None] = []
-        for v in vals:
-            if v is None or not math.isfinite(v):
-                out.append(None)
-            elif all_int:
-                out.append(str(int(v)))
-            else:
-                out.append(f"{v:g}")
-        return out
-
-    if series.dtype == pl.Boolean:
-        return [None if v is None else ("TRUE" if v else "FALSE") for v in series.to_list()]
-
-    return [None if v is None else str(v) for v in series.cast(pl.String).to_list()]
+format_level_value = jasp.format_level_value
+series_to_factor_labels = jasp.series_to_factor_labels
 
 
 def sorted_levels(labels: Sequence[str | None], series: pl.Series | None = None) -> list[str]:
@@ -143,34 +106,7 @@ def sorted_levels(labels: Sequence[str | None], series: pl.Series | None = None)
 
 def series_to_numeric(series: pl.Series) -> np.ndarray:
     """Defensively convert a Polars Series (including Categorical/Enum/String) to float64."""
-    if series.dtype in (
-        pl.Float32,
-        pl.Float64,
-        pl.Int8,
-        pl.Int16,
-        pl.Int32,
-        pl.Int64,
-        pl.UInt8,
-        pl.UInt16,
-        pl.UInt32,
-        pl.UInt64,
-        pl.Boolean,
-    ):
-        return series.cast(pl.Float64).fill_null(float("nan")).to_numpy()
-
-    out = np.full(len(series), np.nan, dtype=np.float64)
-    str_vals = series.cast(pl.String).to_list()
-    for idx, raw in enumerate(str_vals):
-        if raw is None:
-            continue
-        s = str(raw).strip()
-        if not s or s.lower() in {"na", "nan", "null", "none"}:
-            continue
-        try:
-            out[idx] = float(s)
-        except ValueError:
-            out[idx] = np.nan
-    return out
+    return jasp.series_to_numeric(series).fill_null(float("nan")).to_numpy()
 
 
 def extract_df_with_row_ids(
@@ -236,311 +172,10 @@ def load_indexed_frame(
 
 # ── Classical Statistical Helpers ─────────────────────────────────────────────
 # Shared R-parity helpers (`vovk_sellke_mpr`, `shapiro_wilk_safe`, `t_ci`, `z_ci`,
-# `hedges_j`, `noncentral_t_ci_for_d`, `cohen_d_se_approx`, `rank_biserial_se_and_ci`)
+# `hedges_j`, `noncentral_t_ci_for_d`, `cohen_d_se_approx`, `rank_biserial_se_and_ci`,
+# `wilcoxon_signed_rank_test`, `mann_whitney_u_test`, `levene_test`,
+# `safe_mean_and_std`, `safe_std`, `safe_var`, `safe_corrcoef_pair`)
 # are imported from `jasp_stats` above; `gaussian_kde` is imported from `jasp_graphs`.
-
-
-def _signrank_exact_dist(weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Exact Wilcoxon signed-rank probability distribution over `weights` (supports ties)."""
-    if len(weights) == 0:
-        return np.array([0.0], dtype=np.float64), np.array([1.0], dtype=np.float64)
-    f = 1 if np.all(weights == np.floor(weights)) else 2
-    iw = np.round(f * weights).astype(np.int64)
-    s_max = int(np.sum(iw))
-    dp = np.zeros(s_max + 1, dtype=np.float64)
-    dp[0] = 1.0
-    for w_val in iw.tolist():
-        if w_val > 0:
-            dp[w_val:] += dp[:-w_val].copy()
-        dp *= 0.5
-    s = np.arange(s_max + 1, dtype=np.float64) / float(f)
-    return s, dp
-
-
-def _psignrank_dist(q: float, s: np.ndarray, dp: np.ndarray, lower_tail: bool = True) -> float:
-    mask_lo = s < q + 1e-8
-    y = float(np.sum(dp[mask_lo]))
-    if lower_tail:
-        return min(y, 1.0)
-    if abs(y - 1.0) < 0.015625:
-        return min(float(np.sum(dp[~mask_lo])), 1.0)
-    return max(0.0, 1.0 - y)
-
-
-def _wilcoxon_ranksum_exact_dist(ranks: np.ndarray, n1: int) -> tuple[np.ndarray, np.ndarray]:
-    """Exact Mann-Whitney U probability distribution over `ranks` (supports ties)."""
-    n_tot = len(ranks)
-    f = 1 if np.all(ranks == np.floor(ranks)) else 2
-    iw_sorted = np.sort(np.round(f * ranks).astype(np.int64))
-    u_offset = f * n1 * (n1 + 1) // 2
-    s_max = int(np.sum(iw_sorted[-n1:]))
-    dp = np.zeros((n1 + 1, s_max + 1), dtype=np.float64)
-    dp[0, 0] = 1.0
-    cur_max = 0
-    for idx_i, w_val in enumerate(iw_sorted.tolist()):
-        max_k = min(idx_i + 1, n1)
-        new_max = min(s_max, cur_max + w_val)
-        if new_max >= w_val:
-            dp[1 : max_k + 1, w_val : new_max + 1] += dp[0:max_k, 0 : new_max + 1 - w_val].copy()
-        cur_max = new_max
-    probs = dp[n1, u_offset:] / float(math.comb(n_tot, n1))
-    u_vals = np.arange(s_max - u_offset + 1, dtype=np.float64) / float(f)
-    return u_vals, probs
-
-
-def _pwilcox_dist(q: float, u_vals: np.ndarray, probs: np.ndarray, lower_tail: bool = True) -> float:
-    mask_lo = u_vals < q + 1e-8
-    y = float(np.sum(probs[mask_lo]))
-    if lower_tail:
-        return min(y, 1.0)
-    if abs(y - 1.0) < 0.015625:
-        return min(float(np.sum(probs[~mask_lo])), 1.0)
-    return max(0.0, 1.0 - y)
-
-
-def _wilcox_one_cint_asymp(
-    d: np.ndarray,
-    alternative: Alternative,
-    ci_level: float,
-    *,
-    compute_ci: bool = True,
-) -> tuple[float, float | None, float | None, float]:
-    """Deterministic asymptotic Hodges-Lehmann estimate & CI matching R `_wilcox_test_one_cint_asymp`."""
-    n = len(d)
-    if n == 0:
-        return (float("nan"), None, None, 0.0)
-    mumin = float(np.min(d))
-    mumax = float(np.max(d))
-    if mumin == mumax:
-        if not compute_ci:
-            return (mumin, None, None, ci_level)
-        if alternative == "less":
-            return (mumin, float("-inf"), mumin, 0.0)
-        if alternative == "greater":
-            return (mumin, mumin, float("inf"), 0.0)
-        return (mumin, mumin, mumin, 0.0)
-
-    def _w_func(shift: float, use_corr: bool) -> float:
-        xd = d - shift
-        xd = xd[xd != 0.0]
-        nx = len(xd)
-        if nx == 0:
-            return 0.0
-        dr = stats.rankdata(np.abs(xd))
-        zd = float(np.sum(dr[xd > 0.0])) - nx * (nx + 1.0) / 4.0
-        _, counts = np.unique(dr, return_counts=True)
-        var_w = nx * (nx + 1.0) * (2.0 * nx + 1.0) / 24.0 - float(np.sum(counts**3 - counts)) / 48.0
-        if var_w <= 0.0:
-            return 0.0
-        sigma_ci = math.sqrt(var_w)
-        corr_ci = 0.0
-        if use_corr:
-            if alternative == "two-sided":
-                corr_ci = math.copysign(0.5, zd) if zd != 0.0 else 0.0
-            elif alternative == "greater":
-                corr_ci = 0.5
-            else:
-                corr_ci = -0.5
-        return (zd - corr_ci) / sigma_ci
-
-    def _safe_brentq(fn, a: float, b: float, base_tol: float = 1e-4) -> float:
-        span = abs(b - a)
-        xtol = base_tol * span if (0.0 < span < 1.0) else base_tol
-        try:
-            return float(optimize.brentq(fn, a, b, xtol=xtol, maxiter=1000))
-        except RuntimeError:
-            lo, hi = a, b
-            f_lo = fn(lo)
-            for _ in range(120):
-                mid = 0.5 * (lo + hi)
-                if mid == lo or mid == hi or abs(hi - lo) <= xtol:
-                    return float(mid)
-                f_mid = fn(mid)
-                if f_mid == 0.0:
-                    return float(mid)
-                if (f_lo > 0.0) == (f_mid > 0.0):
-                    lo, f_lo = mid, f_mid
-                else:
-                    hi = mid
-            return float(0.5 * (lo + hi))
-
-    tol_root = 1e-4
-    w0_lo = _w_func(mumin, False)
-    w0_hi = _w_func(mumax, False)
-    if w0_lo <= 0.0:
-        hl = mumin
-    elif w0_hi >= 0.0:
-        hl = mumax
-    else:
-        hl = _safe_brentq(lambda s: _w_func(s, False), mumin, mumax, tol_root)
-
-    if not compute_ci:
-        return (hl, None, None, ci_level)
-
-    w_mumin = _w_func(mumin, True)
-    w_mumax = _w_func(mumax, True)
-    if not (math.isfinite(w_mumin) and math.isfinite(w_mumax)):
-        return (hl, None, None, 0.0)
-
-    def _root(zq: float) -> float:
-        fl = w_mumin - zq
-        if fl <= 0.0:
-            return mumin
-        fu = w_mumax - zq
-        if fu >= 0.0:
-            return mumax
-        return _safe_brentq(lambda s: _w_func(s, True) - zq, mumin, mumax, tol_root)
-
-    alpha = 1.0 - ci_level
-    achieved_conf = ci_level
-    if alternative == "two-sided":
-        while True:
-            z_req = float(stats.norm.isf(alpha / 2.0))
-            if w_mumin - z_req < 0.0 or w_mumax + z_req > 0.0:
-                alpha *= 2.0
-                if alpha >= 1.0:
-                    break
-            else:
-                break
-        if alpha >= 1.0 or 1.0 - ci_level < alpha * 0.75:
-            achieved_conf = 1.0 - min(1.0, alpha)
-        if alpha < 1.0:
-            zq = float(stats.norm.isf(alpha / 2.0))
-            lo, hi = _root(zq), _root(-zq)
-        else:
-            med = float(np.median(d))
-            lo, hi = med, med
-        return (hl, lo, hi, achieved_conf)
-
-    if alternative == "greater":
-        while True:
-            z_req = float(stats.norm.isf(alpha))
-            if w_mumin - z_req < 0.0:
-                alpha *= 2.0
-                if alpha >= 1.0:
-                    break
-            else:
-                break
-        if alpha >= 1.0 or 1.0 - ci_level < alpha * 0.75:
-            achieved_conf = 1.0 - min(1.0, alpha)
-        lo = _root(float(stats.norm.isf(alpha))) if alpha < 1.0 else float(np.median(d))
-        return (hl, lo, float("inf"), achieved_conf)
-
-    while True:
-        z_req = float(stats.norm.ppf(alpha))
-        if w_mumax - z_req > 0.0:
-            alpha *= 2.0
-            if alpha >= 1.0:
-                break
-        else:
-            break
-    if alpha >= 1.0 or 1.0 - ci_level < alpha * 0.75:
-        achieved_conf = 1.0 - min(1.0, alpha)
-    hi = _root(float(stats.norm.ppf(alpha))) if alpha < 1.0 else float(np.median(d))
-    return (hl, float("-inf"), hi, achieved_conf)
-
-
-def _wilcox_two_cint_asymp(
-    x: np.ndarray,
-    y: np.ndarray,
-    alternative: Alternative,
-    ci_level: float,
-    *,
-    compute_ci: bool = True,
-) -> tuple[float, float | None, float | None, float]:
-    """Deterministic asymptotic Hodges-Lehmann shift & CI matching R `_wilcox_test_two_cint_asymp`."""
-    n1, n2 = len(x), len(y)
-    if n1 == 0 or n2 == 0:
-        return (float("nan"), None, None, 0.0)
-    mumin = float(np.min(x) - np.max(y))
-    mumax = float(np.max(x) - np.min(y))
-    if mumin == mumax:
-        if not compute_ci:
-            return (mumin, None, None, ci_level)
-        if alternative == "greater":
-            return (mumin, mumin, float("inf"), ci_level)
-        if alternative == "less":
-            return (mumin, float("-inf"), mumin, ci_level)
-        return (mumin, mumin, mumin, ci_level)
-
-    n_tot = float(n1 + n2)
-    mu_u = n1 * n2 / 2.0
-    offset_u = n1 * (n1 + 1.0) / 2.0
-
-    def _w_func(shift: float, use_corr: bool) -> float:
-        dr = stats.rankdata(np.concatenate([x - shift, y]))
-        dz = float(np.sum(dr[:n1])) - offset_u - mu_u
-        _, counts = np.unique(dr, return_counts=True)
-        tie_term = float(np.sum(counts**3 - counts)) / (n_tot * (n_tot - 1.0))
-        var_u = (n1 * n2 / 12.0) * max((n_tot + 1.0) - tie_term, 0.0)
-        if var_u <= 0.0:
-            return 0.0
-        sigma_ci = math.sqrt(var_u)
-        corr_ci = 0.0
-        if use_corr:
-            if alternative == "two-sided":
-                corr_ci = math.copysign(0.5, dz) if dz != 0.0 else 0.0
-            elif alternative == "greater":
-                corr_ci = 0.5
-            else:
-                corr_ci = -0.5
-        return (dz - corr_ci) / sigma_ci
-
-    def _safe_brentq2(fn, a: float, b: float, base_tol: float = 1e-4) -> float:
-        span = abs(b - a)
-        xtol = base_tol * span if (0.0 < span < 1.0) else base_tol
-        try:
-            return float(optimize.brentq(fn, a, b, xtol=xtol, maxiter=1000))
-        except RuntimeError:
-            lo, hi = a, b
-            f_lo = fn(lo)
-            for _ in range(120):
-                mid = 0.5 * (lo + hi)
-                if mid == lo or mid == hi or abs(hi - lo) <= xtol:
-                    return float(mid)
-                f_mid = fn(mid)
-                if f_mid == 0.0:
-                    return float(mid)
-                if (f_lo > 0.0) == (f_mid > 0.0):
-                    lo, f_lo = mid, f_mid
-                else:
-                    hi = mid
-            return float(0.5 * (lo + hi))
-
-    tol_root = 1e-4
-    w0_lo = _w_func(mumin, False)
-    w0_hi = _w_func(mumax, False)
-    if w0_lo <= 0.0:
-        hl = mumin
-    elif w0_hi >= 0.0:
-        hl = mumax
-    else:
-        hl = _safe_brentq2(lambda s: _w_func(s, False), mumin, mumax, tol_root)
-
-    if not compute_ci:
-        return (hl, None, None, ci_level)
-
-    w_mumin = _w_func(mumin, True)
-    w_mumax = _w_func(mumax, True)
-
-    def _root(zq: float) -> float:
-        fl = w_mumin - zq
-        if fl <= 0.0:
-            return mumin
-        fu = w_mumax - zq
-        if fu >= 0.0:
-            return mumax
-        return _safe_brentq2(lambda s: _w_func(s, True) - zq, mumin, mumax, tol_root)
-
-    alpha = 1.0 - ci_level
-    if alternative == "two-sided":
-        zq = float(stats.norm.isf(alpha / 2.0))
-        return (hl, _root(zq), _root(-zq), ci_level)
-    if alternative == "greater":
-        zq = float(stats.norm.isf(alpha))
-        return (hl, _root(zq), float("inf"), ci_level)
-    zq = float(stats.norm.ppf(alpha))
-    return (hl, float("-inf"), _root(zq), ci_level)
 
 
 def wilcoxon_one_sample_test(
@@ -551,218 +186,15 @@ def wilcoxon_one_sample_test(
     compute_ci: bool = True,
 ) -> dict[str, Any]:
     """One-sample / paired Wilcoxon signed-rank test matching R 4.x `stats::wilcox.test`."""
-    n = len(d)
-    d_nz = d[d != 0.0]
-    nd = len(d_nz)
-    if n == 0 or nd == 0:
-        return {
-            "v_stat": 0.0,
-            "z_stat": 0.0,
-            "p_val": 1.0,
-            "hl": 0.0,
-            "ci_lo": None,
-            "ci_hi": None,
-            "used_conf_level": ci_level,
-            "r_rb": 0.0,
-            "nd": 0,
-        }
-
-    if n < 50:
-        # Exact R 4.x path: rank |d| before removing zeros
-        r_all = stats.rankdata(np.abs(d))
-        v_stat = float(np.sum(r_all[d > 0.0]))
-        z_ranks = r_all[d != 0.0]
-        total_nz = float(np.sum(z_ranks))
-        r_rb = (v_stat / total_nz) * 2.0 - 1.0 if total_nz > 0.0 else 0.0
-        var_pratt = float(np.sum(z_ranks**2)) / 4.0
-        z_stat = (v_stat - 0.5 * total_nz) / math.sqrt(var_pratt) if var_pratt > 0.0 else 0.0
-
-        has_ties = len(np.unique(r_all)) < len(r_all)
-        has_zeros = bool(np.any(d == 0.0))
-        has_tz = has_ties or has_zeros
-
-        weights = z_ranks if has_tz else np.arange(1, n + 1, dtype=np.float64)
-        s_grid, dp = _signrank_exact_dist(weights)
-        if alternative == "greater":
-            p_val = _psignrank_dist(v_stat - 0.25, s_grid, dp, lower_tail=False)
-        elif alternative == "less":
-            p_val = _psignrank_dist(v_stat, s_grid, dp, lower_tail=True)
-        else:
-            m_mean = float(np.sum(weights)) / 2.0
-            if v_stat > m_mean:
-                p_half = _psignrank_dist(v_stat - 0.25, s_grid, dp, lower_tail=False)
-            else:
-                p_half = _psignrank_dist(v_stat, s_grid, dp, lower_tail=True)
-            p_val = min(2.0 * p_half, 1.0)
-
-        iu = np.triu_indices(n)
-        diffs = np.sort(0.5 * (d[iu[0]] + d[iu[1]]))
-        hl = float(np.median(diffs))
-        if not compute_ci:
-            return {
-                "v_stat": v_stat,
-                "z_stat": z_stat,
-                "p_val": p_val,
-                "hl": hl,
-                "ci_lo": None,
-                "ci_hi": None,
-                "used_conf_level": ci_level,
-                "r_rb": r_rb,
-                "nd": nd,
-            }
-
-        alpha = 1.0 - ci_level
-        toler = 1e-12
-        n_d = len(diffs)
-        if not has_tz:
-            cdf = np.cumsum(dp)
-
-            def _exact_qu(a: float) -> int:
-                qu = int(np.searchsorted(cdf, a - toler, side="left"))
-                if qu < len(cdf) and cdf[qu] <= a + toler:
-                    qu += 1
-                return qu
-
-            if alternative == "two-sided":
-                qu = _exact_qu(alpha / 2.0)
-                if qu == 0 or qu > n_d:
-                    return {
-                        "v_stat": v_stat,
-                        "z_stat": z_stat,
-                        "p_val": p_val,
-                        "hl": hl,
-                        "ci_lo": float("-inf"),
-                        "ci_hi": float("inf"),
-                        "used_conf_level": 1.0,
-                        "r_rb": r_rb,
-                        "nd": nd,
-                    }
-                achieved_alpha = 2.0 * float(cdf[qu - 1])
-                lo, hi = float(diffs[qu - 1]), float(diffs[n_d - qu])
-            elif alternative == "greater":
-                qu = _exact_qu(alpha)
-                if qu == 0 or qu > n_d:
-                    lo, hi, achieved_alpha = float("-inf"), float("inf"), 0.0
-                else:
-                    achieved_alpha = float(cdf[qu - 1])
-                    lo, hi = float(diffs[qu - 1]), float("inf")
-            else:
-                qu = _exact_qu(alpha)
-                if qu == 0 or qu > n_d:
-                    lo, hi, achieved_alpha = float("-inf"), float("inf"), 0.0
-                else:
-                    achieved_alpha = float(cdf[qu - 1])
-                    lo, hi = float("-inf"), float(diffs[n_d - qu])
-            return {
-                "v_stat": v_stat,
-                "z_stat": z_stat,
-                "p_val": p_val,
-                "hl": hl,
-                "ci_lo": lo,
-                "ci_hi": hi,
-                "used_conf_level": 1.0 - achieved_alpha,
-                "r_rb": r_rb,
-                "nd": nd,
-            }
-
-        # Exact CI with ties/zeros (matching R `_wilcox_test_one_cint_exact`)
-        def _ptail(shift: float, lower: bool) -> float:
-            xd = d - shift
-            zr = stats.rankdata(np.abs(xd))
-            v = float(np.sum(zr[xd > 0.0]))
-            sg, dpp = _signrank_exact_dist(zr)
-            return _psignrank_dist(v, sg, dpp, lower_tail=lower)
-
-        def _lower_bound(a: float) -> tuple[float, float]:
-            a_tol = a + toler
-            pi_last = 0.0
-            if _ptail(float(diffs[0]) - 1.0, False) > a_tol:
-                return (float("-inf"), pi_last)
-            for k in range(n_d - 1):
-                p_mid = _ptail(0.5 * (float(diffs[k]) + float(diffs[k + 1])), False)
-                if p_mid > a_tol:
-                    return (float(diffs[k]), pi_last)
-                pi_last = p_mid
-            return (float(diffs[-1]), pi_last)
-
-        def _upper_bound(a: float) -> tuple[float, float]:
-            a_tol = a + toler
-            pi_last = 0.0
-            if _ptail(float(diffs[-1]) + 1.0, True) > a_tol:
-                return (float("inf"), pi_last)
-            for k in range(n_d - 2, -1, -1):
-                p_mid = _ptail(0.5 * (float(diffs[k]) + float(diffs[k + 1])), True)
-                if p_mid > a_tol:
-                    return (float(diffs[k + 1]), pi_last)
-                pi_last = p_mid
-            return (float(diffs[0]), pi_last)
-
-        if alternative == "two-sided":
-            lo_v, pi_l = _lower_bound(alpha / 2.0)
-            hi_v, pi_u = _upper_bound(alpha / 2.0)
-            achieved_alpha = pi_l + pi_u
-        elif alternative == "greater":
-            lo_v, pi_l = _lower_bound(alpha)
-            hi_v = float("inf")
-            achieved_alpha = pi_l
-        else:
-            lo_v = float("-inf")
-            hi_v, pi_u = _upper_bound(alpha)
-            achieved_alpha = pi_u
-
-        return {
-            "v_stat": v_stat,
-            "z_stat": z_stat,
-            "p_val": p_val,
-            "hl": hl,
-            "ci_lo": lo_v,
-            "ci_hi": hi_v,
-            "used_conf_level": 1.0 - achieved_alpha,
-            "r_rb": r_rb,
-            "nd": nd,
-        }
-
-    # Asymptotic path (n >= 50): drop zeros first, rank, continuity-corrected normal
-    ranks = stats.rankdata(np.abs(d_nz))
-    v_stat = float(np.sum(ranks[d_nz > 0.0]))
-    max_w = nd * (nd + 1.0) / 2.0
-    r_rb = (v_stat / max_w) * 2.0 - 1.0
-    mean_v = nd * (nd + 1.0) / 4.0
-    sd_noties = math.sqrt(nd * (nd + 1.0) * (2.0 * nd + 1.0) / 24.0)
-    z_stat = (v_stat - mean_v) / sd_noties
-
-    _, counts = np.unique(ranks, return_counts=True)
-    var_v = nd * (nd + 1.0) * (2.0 * nd + 1.0) / 24.0 - float(np.sum(counts**3 - counts)) / 48.0
-    if var_v <= 0.0:
-        p_val = 1.0
-    else:
-        sigma = math.sqrt(var_v)
-        z_diff = v_stat - mean_v
-        if alternative == "two-sided":
-            corr = math.copysign(0.5, z_diff) if z_diff != 0.0 else 0.0
-            z_p = (z_diff - corr) / sigma
-            p_val = min(1.0, 2.0 * float(min(stats.norm.cdf(z_p), stats.norm.sf(z_p))))
-        elif alternative == "greater":
-            z_p = (z_diff - 0.5) / sigma
-            p_val = float(stats.norm.sf(z_p))
-        else:
-            z_p = (z_diff + 0.5) / sigma
-            p_val = float(stats.norm.cdf(z_p))
-
-    hl, ci_lo, ci_hi, used_conf = _wilcox_one_cint_asymp(
-        d, alternative, ci_level, compute_ci=compute_ci
+    res = wilcoxon_signed_rank_test(
+        d,
+        ci_level=ci_level,
+        alternative=alternative,
+        exact_ties=True,
+        compute_ci=compute_ci,
     )
-    return {
-        "v_stat": v_stat,
-        "z_stat": z_stat,
-        "p_val": p_val,
-        "hl": hl,
-        "ci_lo": ci_lo,
-        "ci_hi": ci_hi,
-        "used_conf_level": used_conf,
-        "r_rb": r_rb,
-        "nd": nd,
-    }
+    res["p_val"] = res["p"]
+    return res
 
 
 def mann_whitney_two_sample_test(
@@ -774,216 +206,16 @@ def mann_whitney_two_sample_test(
     compute_ci: bool = True,
 ) -> dict[str, Any]:
     """Two-sample Mann-Whitney / Wilcoxon rank-sum test matching R 4.x `stats::wilcox.test`."""
-    n1, n2 = len(x), len(y)
-    if n1 == 0 or n2 == 0:
-        return {
-            "u_stat": float("nan"),
-            "p_val": float("nan"),
-            "hl": float("nan"),
-            "ci_lo": None,
-            "ci_hi": None,
-            "used_conf_level": ci_level,
-            "r_rb": float("nan"),
-        }
-
-    r_all = stats.rankdata(np.concatenate([x, y]))
-    u_stat = float(np.sum(r_all[:n1])) - n1 * (n1 + 1.0) / 2.0
-    r_rb = (2.0 * u_stat) / (n1 * n2) - 1.0
-    has_ties = len(np.unique(r_all)) < len(r_all)
-
-    if n1 < 50 and n2 < 50:
-        if not has_ties:
-            p_val = float(
-                stats.mannwhitneyu(x, y, alternative=alternative, method="exact").pvalue
-            )
-            if not compute_ci:
-                diffs = np.sort((x[:, None] - y[None, :]).ravel())
-                return {
-                    "u_stat": u_stat,
-                    "p_val": p_val,
-                    "hl": float(np.median(diffs)),
-                    "ci_lo": None,
-                    "ci_hi": None,
-                    "used_conf_level": ci_level,
-                    "r_rb": r_rb,
-                }
-            u_grid, probs = _wilcoxon_ranksum_exact_dist(
-                np.arange(1, n1 + n2 + 1, dtype=np.float64), n1
-            )
-            cdf = np.cumsum(probs)
-            diffs = np.sort((x[:, None] - y[None, :]).ravel())
-            hl = float(np.median(diffs))
-            n_d = len(diffs)
-            alpha = 1.0 - ci_level
-            toler = 1e-12
-
-            def _exact_qu(a: float) -> int:
-                qu = int(np.searchsorted(cdf, a - toler, side="left"))
-                if qu < len(cdf) and cdf[qu] <= a + toler:
-                    qu += 1
-                return qu
-
-            if alternative == "two-sided":
-                qu = _exact_qu(alpha / 2.0)
-                if qu == 0 or qu > n_d:
-                    lo, hi, achieved_alpha = float("-inf"), float("inf"), 0.0
-                else:
-                    achieved_alpha = 2.0 * float(cdf[qu - 1])
-                    lo, hi = float(diffs[qu - 1]), float(diffs[n_d - qu])
-            elif alternative == "greater":
-                qu = _exact_qu(alpha)
-                if qu == 0 or qu > n_d:
-                    lo, hi, achieved_alpha = float("-inf"), float("inf"), 0.0
-                else:
-                    achieved_alpha = float(cdf[qu - 1])
-                    lo, hi = float(diffs[qu - 1]), float("inf")
-            else:
-                qu = _exact_qu(alpha)
-                if qu == 0 or qu > n_d:
-                    lo, hi, achieved_alpha = float("-inf"), float("inf"), 0.0
-                else:
-                    achieved_alpha = float(cdf[qu - 1])
-                    lo, hi = float("-inf"), float(diffs[n_d - qu])
-
-            return {
-                "u_stat": u_stat,
-                "p_val": p_val,
-                "hl": hl,
-                "ci_lo": lo,
-                "ci_hi": hi,
-                "used_conf_level": 1.0 - achieved_alpha,
-                "r_rb": r_rb,
-            }
-
-        # Exact path with ties (`n1 < 50 and n2 < 50`)
-        u_grid, probs = _wilcoxon_ranksum_exact_dist(r_all, n1)
-        if alternative == "greater":
-            p_val = _pwilcox_dist(u_stat - 0.25, u_grid, probs, lower_tail=False)
-        elif alternative == "less":
-            p_val = _pwilcox_dist(u_stat, u_grid, probs, lower_tail=True)
-        else:
-            p_lo = _pwilcox_dist(u_stat, u_grid, probs, lower_tail=True)
-            p_hi = _pwilcox_dist(u_stat - 0.25, u_grid, probs, lower_tail=False)
-            p_val = min(2.0 * p_lo, 2.0 * p_hi, 1.0)
-
-        diffs = np.sort((x[:, None] - y[None, :]).ravel())
-        hl = float(np.median(diffs))
-        if not compute_ci:
-            return {
-                "u_stat": u_stat,
-                "p_val": p_val,
-                "hl": hl,
-                "ci_lo": None,
-                "ci_hi": None,
-                "used_conf_level": ci_level,
-                "r_rb": r_rb,
-            }
-
-        alpha = 1.0 - ci_level
-        toler = 1e-12
-        offset_u = n1 * (n1 + 1.0) / 2.0
-
-        def _ptail2(shift: float, lower: bool) -> float:
-            zr = stats.rankdata(np.concatenate([x - shift, y]))
-            w = float(np.sum(zr[:n1])) - offset_u
-            ug, pr = _wilcoxon_ranksum_exact_dist(zr, n1)
-            q_val = w if lower else w - 0.25
-            return _pwilcox_dist(q_val, ug, pr, lower_tail=lower)
-
-        uniq_diffs, uniq_counts = np.unique(diffs, return_counts=True)
-        n_u = len(uniq_diffs)
-
-        def _lower_bound2(a: float) -> tuple[float, float]:
-            a_tol = a + toler
-            if _ptail2(float(uniq_diffs[0]) - 1.0, False) > a_tol:
-                return (float("-inf"), 0.0)
-            if n_u <= 1 or _ptail2(float(uniq_diffs[-1]) + 1.0, False) <= a_tol:
-                return (float(diffs[-1]), _ptail2(float(uniq_diffs[-1]) + 1.0, False))
-            lo_k, hi_k = 0, n_u - 2
-            while lo_k < hi_k:
-                mid = (lo_k + hi_k) // 2
-                pm = _ptail2(0.5 * (float(uniq_diffs[mid]) + float(uniq_diffs[mid + 1])), False)
-                if pm > a_tol:
-                    hi_k = mid
-                else:
-                    lo_k = mid + 1
-            pi_prev = (
-                _ptail2(float(uniq_diffs[0]) - 1.0, False)
-                if lo_k == 0
-                else _ptail2(0.5 * (float(uniq_diffs[lo_k - 1]) + float(uniq_diffs[lo_k])), False)
-            )
-            if int(uniq_counts[lo_k]) > 1:
-                p_knot = _ptail2(float(uniq_diffs[lo_k]), False)
-                if p_knot <= a_tol:
-                    pi_prev = p_knot
-            return (float(uniq_diffs[lo_k]), pi_prev)
-
-        def _upper_bound2(a: float) -> tuple[float, float]:
-            a_tol = a + toler
-            if _ptail2(float(uniq_diffs[-1]) + 1.0, True) > a_tol:
-                return (float("inf"), 0.0)
-            if n_u <= 1 or _ptail2(float(uniq_diffs[0]) - 1.0, True) <= a_tol:
-                return (float(diffs[0]), _ptail2(float(uniq_diffs[0]) - 1.0, True))
-            lo_k, hi_k = 0, n_u - 2
-            while lo_k < hi_k:
-                mid = (lo_k + hi_k + 1) // 2
-                pm = _ptail2(0.5 * (float(uniq_diffs[mid]) + float(uniq_diffs[mid + 1])), True)
-                if pm > a_tol:
-                    lo_k = mid
-                else:
-                    hi_k = mid - 1
-            pi_prev = (
-                _ptail2(float(uniq_diffs[-1]) + 1.0, True)
-                if lo_k == n_u - 2
-                else _ptail2(0.5 * (float(uniq_diffs[lo_k + 1]) + float(uniq_diffs[lo_k + 2])), True)
-            )
-            if int(uniq_counts[lo_k + 1]) > 1:
-                p_knot = _ptail2(float(uniq_diffs[lo_k + 1]), True)
-                if p_knot <= a_tol:
-                    pi_prev = p_knot
-            return (float(uniq_diffs[lo_k + 1]), pi_prev)
-
-        if alternative == "two-sided":
-            lo_v, pi_l = _lower_bound2(alpha / 2.0)
-            hi_v, pi_u = _upper_bound2(alpha / 2.0)
-            achieved_alpha = pi_l + pi_u
-        elif alternative == "greater":
-            lo_v, pi_l = _lower_bound2(alpha)
-            hi_v = float("inf")
-            achieved_alpha = pi_l
-        else:
-            lo_v = float("-inf")
-            hi_v, pi_u = _upper_bound2(alpha)
-            achieved_alpha = pi_u
-
-        return {
-            "u_stat": u_stat,
-            "p_val": p_val,
-            "hl": hl,
-            "ci_lo": lo_v,
-            "ci_hi": hi_v,
-            "used_conf_level": 1.0 - achieved_alpha,
-            "r_rb": r_rb,
-        }
-
-    # Asymptotic path (n1 >= 50 or n2 >= 50)
-    p_val = float(
-        stats.mannwhitneyu(
-            x, y, alternative=alternative, method="asymptotic", use_continuity=True
-        ).pvalue
+    res = mann_whitney_u_test(
+        x,
+        y,
+        ci_level=ci_level,
+        alternative=alternative,
+        exact_ties=True,
+        compute_ci=compute_ci,
     )
-    hl, ci_lo, ci_hi, used_conf = _wilcox_two_cint_asymp(
-        x, y, alternative, ci_level, compute_ci=compute_ci
-    )
-    return {
-        "u_stat": u_stat,
-        "p_val": p_val,
-        "hl": hl,
-        "ci_lo": ci_lo,
-        "ci_hi": ci_hi,
-        "used_conf_level": used_conf,
-        "r_rb": r_rb,
-    }
+    res["p_val"] = res["p"]
+    return res
 
 
 def hodges_lehmann_two_sample(
@@ -993,8 +225,7 @@ def hodges_lehmann_two_sample(
     alternative: Alternative = "two-sided",
 ) -> tuple[float, float | None, float | None]:
     """Hodges-Lehmann location shift estimator (median of x_i - y_j) and CI."""
-    res = mann_whitney_two_sample_test(x, y, alternative=alternative, ci_level=ci_level, compute_ci=True)
-    return (res["hl"], res["ci_lo"], res["ci_hi"])
+    return _hl_two_sample(x, y, ci_level=ci_level, alternative=alternative, exact_ties=True)
 
 
 def hodges_lehmann_one_sample(
@@ -1003,8 +234,7 @@ def hodges_lehmann_one_sample(
     alternative: Alternative = "two-sided",
 ) -> tuple[float, float | None, float | None]:
     """One-sample / paired Hodges-Lehmann pseudomedian and CI."""
-    res = wilcoxon_one_sample_test(d, alternative=alternative, ci_level=ci_level, compute_ci=True)
-    return (res["hl"], res["ci_lo"], res["ci_hi"])
+    return _hl_one_sample(d, ci_level=ci_level, alternative=alternative, exact_ties=True)
 
 
 def clopper_pearson_ci(
