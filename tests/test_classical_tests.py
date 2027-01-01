@@ -974,7 +974,7 @@ def test_parity_means_wilcoxon_and_mann_whitney(tmp_path: Path) -> None:
     """Parity regression for exact/asymptotic Wilcoxon, Mann-Whitney r_rb, Student Levene footnote, paired descriptives, and zero-var guards."""
     import numpy as np
 
-    # 1. Exact Wilcoxon with ties + zeros (n < 50)
+    # 1. Exact Wilcoxon with ties + exact zeros dropped (n < 50; matches stats::wilcox.test(x[x != 0]))
     res_tz = jt.run(
         jct.one_sample_tests,
         pl.DataFrame({"x": [1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 0.0, 0.0]}),
@@ -982,11 +982,11 @@ def test_parity_means_wilcoxon_and_mann_whitney(tmp_path: Path) -> None:
         tmp_path=tmp_path / "w_tz",
     )
     row_tz = res_tz.table("ttest_main").rows[0]
-    assert row_tz["stat"] == 33.0
+    assert row_tz["stat"] == 21.0
     assert math.isclose(row_tz["p"], 0.03125, rel_tol=1e-12)
-    assert math.isclose(row_tz["location"], 1.5, rel_tol=1e-6)
-    assert math.isclose(row_tz["ci_lo"], 0.5, rel_tol=1e-6)
-    assert math.isclose(row_tz["ci_hi"], 2.5, rel_tol=1e-6)
+    assert math.isclose(row_tz["location"], 2.0, rel_tol=1e-6)
+    assert math.isclose(row_tz["ci_lo"], 1.0, rel_tol=1e-6)
+    assert math.isclose(row_tz["ci_hi"], 3.0, rel_tol=1e-6)
 
     # 2. Small-sample n=5 Wilcoxon achieved confidence level & footnote
     df5 = pl.DataFrame({"x": [1.0, 2.0, 3.0, 4.0, 5.0]})
@@ -1708,13 +1708,14 @@ def test_ct_py_p1_1_multiple_correlations_vovk_sellke_and_dedup_sig_footnotes(
 
 
 def test_ct_py_p2_wilcoxon_pratt_z_spurious_mw_footnote_and_none_cells(tmp_path: Path) -> None:
-    """CT-Py-P2-1/2/3: Pratt-consistent Wilcoxon z_stat, no spurious >requested MW footnote, None instead of 'NaN'."""
+    """CT-Py-P2-1/2/3: Zero-dropped Wilcoxon z_stat, no spurious >requested MW footnote, None instead of 'NaN'."""
     import numpy as np
     from jasp_classical_tests._common import wilcoxon_one_sample_test
 
-    # 1. Pratt-consistent z_stat: symmetric nonzero diffs + zeros => v_stat == total_nz / 2 => z_stat == 0
+    # 1. Standard Wilcoxon (exact zeros dropped): symmetric nonzero diffs + zeros => W = nd*(nd+1)/4 => r_rb == 0, z == 0
     d_sym = np.array([0.0, 0.0, 0.0, 0.0, -3.0, -1.0, 1.0, 3.0])
     wres = wilcoxon_one_sample_test(d_sym, compute_ci=False)
+    assert wres["v_stat"] == 5.0
     assert math.isclose(wres["r_rb"], 0.0, abs_tol=1e-12)
     assert math.isclose(wres["z_stat"], 0.0, abs_tol=1e-12)
 
@@ -1762,3 +1763,101 @@ def test_ct_py_p2_wilcoxon_pratt_z_spurious_mw_footnote_and_none_cells(tmp_path:
     )
     sp_row = _find_row(res_oc.table("outputTable").rows or [], test="Spearman's rho")
     assert sp_row["lowerCi"] is None and sp_row["upperCi"] is None
+
+
+def test_paired_and_one_sample_wilcoxon_drops_exact_zeros_with_ties(tmp_path: Path) -> None:
+    """Regression for `paired_tricky_ties_less`: exact zeros dropped before ranking (W=619, not Pratt W=991)."""
+    # Exact differences from `classical_tricky_names.arrow` (`Pre-Test μ - Post-Test μ`, N=48 < 50, 12 zeros, nd=36)
+    diffs_48 = [
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.5, -1.0, 0.0, 5.0, 2.0, 1.5,
+        1.0, 2.5, 1.5, 2.5, 3.5, 1.5, 1.0, 2.0, 4.5, 1.5, 2.5, -0.5,
+        2.0, 2.5, 2.0, 2.5, 3.5, 0.0, 0.5, 2.5, 1.0, 1.0, 0.0, 3.5,
+        0.0, 0.5, 0.0, 0.5, 2.0, -2.0, 2.5, 4.0, 3.5, 1.5, 0.0, -0.5,
+    ]
+    post = [18.0 + 0.1 * i for i in range(len(diffs_48))]
+    pre = [p + d for p, d in zip(post, diffs_48)]
+    df_48 = pl.DataFrame({"Pre-Test μ": pre, "Post-Test μ": post})
+
+    res_p = jt.run(
+        jct.paired_samples_tests,
+        df_48,
+        {
+            "pairs": [["Pre-Test μ", "Post-Test μ"]],
+            "student": True,
+            "wilcoxon": True,
+            "alternative": "less",
+            "meanDifference": True,
+            "meanDifferenceCi": True,
+            "meanDifferenceCiLevel": 0.9,
+            "effectSize": True,
+            "effectSizeCi": True,
+            "effectSizeCiLevel": 0.9,
+        },
+        tmp_path=tmp_path / "paired_ties_48",
+    )
+    w_row = _find_row(res_p.table("ttest_main").rows or [], test="Wilcoxon")
+    # Exact parity with R `stats::wilcox.test(x[nz], y[nz], paired = TRUE, alternative = "less", conf.int = TRUE, conf.level = 0.9)`
+    # and `jaspClassicalTestsNg` (standard Wilcoxon zero-handling, nd = 36, maxw = 666).
+    assert w_row["stat"] == 619.0
+    assert math.isclose(w_row["z"], 4.49322442997308, rel_tol=1e-12)
+    assert math.isclose(w_row["p"], 0.999999738414772, rel_tol=1e-12)
+    assert math.isclose(w_row["location"], 1.75, rel_tol=1e-12)
+    assert w_row["ci_lo"] == "-Inf"
+    assert math.isclose(w_row["ci_hi"], 2.0, rel_tol=1e-12)
+    assert math.isclose(w_row["effect_size"], 0.858858858858859, rel_tol=1e-12)
+    assert abs(w_row["effect_size"]) <= 1.0
+    assert math.isclose(w_row["se_effect"], 0.188850924888109, rel_tol=1e-12)
+    assert w_row["es_ci_lo"] == "-Inf"
+    assert math.isclose(w_row["es_ci_hi"], 0.911096664143933, rel_tol=1e-12)
+
+    # Zero-invariance across the N = 50 boundary: adding 4 more exact zeros (N = 52 >= 50, nd = 36 still)
+    # must produce bit-for-bit identical Wilcoxon results (no N = 50 Pratt/Wilcoxon jump).
+    df_52 = pl.DataFrame(
+        {
+            "Pre-Test μ": pre + [20.0, 21.0, 22.0, 23.0],
+            "Post-Test μ": post + [20.0, 21.0, 22.0, 23.0],
+        }
+    )
+    res_52 = jt.run(
+        jct.paired_samples_tests,
+        df_52,
+        {
+            "pairs": [["Pre-Test μ", "Post-Test μ"]],
+            "student": False,
+            "wilcoxon": True,
+            "alternative": "less",
+            "meanDifference": True,
+            "meanDifferenceCi": True,
+            "meanDifferenceCiLevel": 0.9,
+            "effectSize": True,
+            "effectSizeCi": True,
+            "effectSizeCiLevel": 0.9,
+        },
+        tmp_path=tmp_path / "paired_ties_52",
+    )
+    w_row_52 = res_52.table("ttest_main").rows[0]
+    for k in ("stat", "z", "p", "location", "ci_hi", "effect_size", "se_effect", "es_ci_hi"):
+        assert math.isclose(w_row_52[k], w_row[k], rel_tol=1e-12), f"Mismatch on {k}: {w_row_52[k]} vs {w_row[k]}"
+
+    # One-sample Wilcoxon on the exact same differences shifted by testValue = 10.0 matches identically
+    res_os = jt.run(
+        jct.one_sample_tests,
+        pl.DataFrame({"x": [10.0 + d for d in diffs_48]}),
+        {
+            "dependent": ["x"],
+            "testValue": 10.0,
+            "student": False,
+            "wilcoxon": True,
+            "alternative": "less",
+            "meanDifference": True,
+            "meanDifferenceCi": True,
+            "meanDifferenceCiLevel": 0.9,
+            "effectSize": True,
+            "effectSizeCi": True,
+            "effectSizeCiLevel": 0.9,
+        },
+        tmp_path=tmp_path / "onesamp_ties_48",
+    )
+    os_row = res_os.table("ttest_main").rows[0]
+    for k in ("stat", "p", "location", "ci_hi", "effect_size", "se_effect", "es_ci_hi"):
+        assert math.isclose(os_row[k], w_row[k], rel_tol=1e-12), f"One-sample mismatch on {k}"

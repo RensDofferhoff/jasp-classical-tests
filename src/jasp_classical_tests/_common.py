@@ -185,14 +185,29 @@ def wilcoxon_one_sample_test(
     *,
     compute_ci: bool = True,
 ) -> dict[str, Any]:
-    """One-sample / paired Wilcoxon signed-rank test matching R 4.x `stats::wilcox.test`."""
+    """One-sample / paired Wilcoxon signed-rank test matching the JASP/Classic standard.
+
+    Drops exact zero differences (`d != 0`) prior to ranking so `W`, `p`, Hodges-Lehmann
+    location & CI, matched rank-biserial correlation (`maxw = nd * (nd + 1) / 2`), and the
+    unadjusted `z` statistic all operate on the same `nd` non-zero pairs consistently across
+    `nd < 50` (exact conditional DP with ties) and `nd >= 50` (asymptotic), matching
+    `jaspClassicalTestsNg` / `jaspTTestsNg` and avoiding R >= 4.6's Pratt mismatch.
+    """
+    d_arr = np.asarray(d, dtype=np.float64).ravel()
+    d_nz = d_arr[d_arr != 0.0]
     res = wilcoxon_signed_rank_test(
-        d,
+        d_nz,
         ci_level=ci_level,
         alternative=alternative,
         exact_ties=True,
         compute_ci=compute_ci,
     )
+    nd = int(res["nd"])
+    if nd > 0:
+        v_stat = float(res["v_stat"])
+        mean_v = nd * (nd + 1.0) / 4.0
+        w_var_raw = (nd * (nd + 1.0) * (2.0 * nd + 1.0)) / 24.0
+        res["z_stat"] = (v_stat - mean_v) / math.sqrt(w_var_raw)
     res["p_val"] = res["p"]
     return res
 
@@ -233,8 +248,12 @@ def hodges_lehmann_one_sample(
     ci_level: float,
     alternative: Alternative = "two-sided",
 ) -> tuple[float, float | None, float | None]:
-    """One-sample / paired Hodges-Lehmann pseudomedian and CI."""
-    return _hl_one_sample(d, ci_level=ci_level, alternative=alternative, exact_ties=True)
+    """One-sample / paired Hodges-Lehmann pseudomedian and CI on non-zero differences."""
+    d_arr = np.asarray(d, dtype=np.float64).ravel()
+    d_nz = d_arr[d_arr != 0.0]
+    if len(d_nz) == 0:
+        return (0.0, None, None)
+    return _hl_one_sample(d_nz, ci_level=ci_level, alternative=alternative, exact_ties=True)
 
 
 def clopper_pearson_ci(
