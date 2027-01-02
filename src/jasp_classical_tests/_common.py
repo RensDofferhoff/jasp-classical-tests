@@ -439,7 +439,9 @@ def build_boxplot(
 
     box_rows: list[dict[str, Any]] = []
     out_rows: list[dict[str, Any]] = []
-    for g_name in unique_groups:
+    half_box = 0.16
+    half_cap = 0.08
+    for g_idx, g_name in enumerate(unique_groups):
         g_pairs = [(v, r) for g, v, r in zip(grp_list, val_arr.tolist(), rids) if g == g_name]
         g_vals = np.array([v for v, _ in g_pairs], dtype=np.float64)
         q1, med, q3 = [float(x) for x in np.percentile(g_vals, [25, 50, 75])]
@@ -449,9 +451,15 @@ def build_boxplot(
         inliers = g_vals[(g_vals >= fence_lo) & (g_vals <= fence_hi)]
         w_lo = float(inliers.min()) if len(inliers) > 0 else q1
         w_hi = float(inliers.max()) if len(inliers) > 0 else q3
+        pos = float(g_idx)
         box_rows.append(
             {
                 "group": g_name,
+                "pos": pos,
+                "pos_lo": pos - half_box,
+                "pos_hi": pos + half_box,
+                "cap_lo": pos - half_cap,
+                "cap_hi": pos + half_cap,
                 "w_lo": w_lo,
                 "q1": q1,
                 "median": med,
@@ -461,32 +469,80 @@ def build_boxplot(
         )
         for v, r in g_pairs:
             if v < fence_lo or v > fence_hi:
-                out_rows.append({"_row_id": r, "group": g_name, "value": float(v)})
+                out_rows.append({"_row_id": r, "group": g_name, "pos": pos, "value": float(v)})
 
     box_df = pl.DataFrame(box_rows)
-    x_enc = alt.X("group:N", title=group_label, sort=unique_groups)
+    n_groups = len(unique_groups)
+    x_scale = alt.Scale(domain=[-0.5, n_groups - 0.5], nice=False, zero=False)
+    x_axis = alt.Axis(
+        values=list(range(n_groups)),
+        labelExpr=jg.build_label_expr(unique_groups),
+        labelAngle=0,
+        grid=False,
+        title=group_label,
+    )
+    x_pos_axis = alt.X("pos:Q", scale=x_scale, axis=x_axis)
+    x_pos_plain = alt.X("pos:Q", scale=x_scale)
+    x_cap_lo = alt.X("cap_lo:Q", scale=x_scale)
+    x_box_lo = alt.X("pos_lo:Q", scale=x_scale)
+
     y_min = float(val_arr.min())
     y_max = float(val_arr.max())
     y_span = y_max - y_min
     y_pad = max(y_span * 0.06, 1e-6) if y_span > 0.0 else max(abs(y_max) * 0.05, 1.0)
     y_scale = alt.Scale(domain=[y_min - y_pad, y_max + y_pad], zero=False, nice=True)
+    col_enc = alt.Color("group:N", sort=unique_groups, legend=None)
 
-    whiskers = (
+    # Separate lower and upper whisker stems so whiskers never bleed behind the box interior
+    whisker_lo = (
         alt.Chart(box_df)
         .mark_rule(strokeWidth=1.5, clip=True)
         .encode(
-            x=x_enc,
+            x=x_pos_axis,
             y=alt.Y("w_lo:Q", title=value_label, scale=y_scale),
+            y2="q1:Q",
+            color=col_enc,
+        )
+    )
+    whisker_hi = (
+        alt.Chart(box_df)
+        .mark_rule(strokeWidth=1.5, clip=True)
+        .encode(
+            x=x_pos_plain,
+            y=alt.Y("q3:Q", title=value_label, scale=y_scale),
             y2="w_hi:Q",
+            color=col_enc,
+        )
+    )
+    cap_lo_lyr = (
+        alt.Chart(box_df)
+        .mark_rule(strokeWidth=1.5, clip=True)
+        .encode(
+            x=x_cap_lo,
+            x2="cap_hi:Q",
+            y=alt.Y("w_lo:Q", title=value_label, scale=y_scale),
+            color=col_enc,
+        )
+    )
+    cap_hi_lyr = (
+        alt.Chart(box_df)
+        .mark_rule(strokeWidth=1.5, clip=True)
+        .encode(
+            x=x_cap_lo,
+            x2="cap_hi:Q",
+            y=alt.Y("w_hi:Q", title=value_label, scale=y_scale),
+            color=col_enc,
         )
     )
     boxes = (
         alt.Chart(box_df)
-        .mark_bar(width={"band": 0.45}, opacity=0.72, strokeWidth=1.2, clip=True)
+        .mark_rect(opacity=0.82, strokeWidth=1.0, clip=True)
         .encode(
-            x=x_enc,
+            x=x_box_lo,
+            x2="pos_hi:Q",
             y=alt.Y("q1:Q", title=value_label, scale=y_scale),
             y2="q3:Q",
+            color=col_enc,
             tooltip=[
                 alt.Tooltip("group:N", title=group_label),
                 alt.Tooltip("w_lo:Q", format=".3f", title="Lower Whisker"),
@@ -499,13 +555,14 @@ def build_boxplot(
     )
     meds = (
         alt.Chart(box_df)
-        .mark_tick(thickness=2.2, size=24, orient="horizontal", clip=True)
+        .mark_rule(strokeWidth=2.2, clip=True)
         .encode(
-            x=x_enc,
+            x=x_box_lo,
+            x2="pos_hi:Q",
             y=alt.Y("median:Q", title=value_label, scale=y_scale),
         )
     )
-    layers: list[alt.Chart] = [whiskers, boxes, meds]
+    layers: list[alt.Chart] = [whisker_lo, whisker_hi, cap_lo_lyr, cap_hi_lyr, boxes, meds]
 
     if out_rows:
         out_df = pl.DataFrame(out_rows)
@@ -518,12 +575,13 @@ def build_boxplot(
             sel = alt.selection_point(name="jasp_select", fields=["_row_id"], toggle=True)
             pts = (
                 alt.Chart(out_df)
-                .mark_point(shape="cross", strokeWidth=1.6, clip=True)
+                .mark_circle(clip=True)
                 .encode(
-                    x=x_enc,
+                    x=x_pos_plain,
                     y=alt.Y("value:Q", title=value_label, scale=y_scale),
-                    opacity=alt.when(sel).then(alt.value(0.95)).otherwise(alt.value(0.45)),
-                    size=alt.when(sel).then(alt.value(95)).otherwise(alt.value(55)),
+                    color=col_enc,
+                    opacity=alt.when(sel).then(alt.value(0.92)).otherwise(alt.value(0.25)),
+                    size=alt.when(sel).then(alt.value(62)).otherwise(alt.value(38)),
                     tooltip=tt,
                 )
                 .add_params(sel)
@@ -531,8 +589,13 @@ def build_boxplot(
         else:
             pts = (
                 alt.Chart(out_df)
-                .mark_point(shape="cross", size=55, strokeWidth=1.5, opacity=0.8, clip=True)
-                .encode(x=x_enc, y=alt.Y("value:Q", title=value_label, scale=y_scale), tooltip=tt)
+                .mark_circle(size=48, opacity=0.85, clip=True)
+                .encode(
+                    x=x_pos_plain,
+                    y=alt.Y("value:Q", title=value_label, scale=y_scale),
+                    color=col_enc,
+                    tooltip=tt,
+                )
             )
         layers.append(pts)
 

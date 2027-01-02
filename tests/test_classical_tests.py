@@ -2023,3 +2023,55 @@ def test_wave7_classical_tests_plot_fixes(tmp_path: Path) -> None:
     assert y_sc["domain"][0] < min(pi_ys)
     assert y_sc["domain"][1] > max(pi_ys)
 
+
+def test_wave8_multiple_variances_boxplot_split_whiskers_and_full_median(tmp_path: Path) -> None:
+    """Wave 8 P1: multipleVariances boxplot uses split lower/upper whiskers and full-width median."""
+    df_box = pl.DataFrame(
+        {
+            "skew_y": [
+                16.5, 17.0, 17.5, 18.0, 18.5, 19.0, 26.5,
+                21.5, 22.5, 24.0, 26.0, 28.0, 32.0, 42.0,
+            ],
+            "arm": pl.Series(
+                "arm",
+                ["Tight"] * 7 + ["Wide"] * 7,
+                dtype=pl.Enum(["Tight", "Wide"]),
+            ),
+        }
+    )
+    res = jt.run(
+        jct.multiple_variances,
+        df_box,
+        {
+            "inputType": "rawData",
+            "dependent": ["skew_y"],
+            "factor": "arm",
+            "leveneTest": True,
+            "boxPlot": True,
+        },
+        tmp_path=tmp_path / "w8_box",
+    )
+    jt.assert_valid_document(res.document)
+    jt.assert_no_leaked_tokens(res.document, check_ids=True)
+    spec = res.plot("summaryPlots/boxPlot_skew_y").spec
+    layers = spec["layer"]
+
+    # Whiskers must be split into [w_lo, q1] and [q3, w_hi] — never a single [w_lo, w_hi] rule bleeding through the box
+    rule_layers = [l for l in layers if (l.get("mark") or {}).get("type") == "rule"]
+    y_pairs = [(l["encoding"]["y"]["field"], (l["encoding"].get("y2") or {}).get("field")) for l in rule_layers]
+    assert ("w_lo", "q1") in y_pairs
+    assert ("q3", "w_hi") in y_pairs
+    assert ("w_lo", "w_hi") not in y_pairs
+
+    # Median line spans full box width [pos_lo, pos_hi] matching the rect box
+    box_layer = next(l for l in layers if (l.get("mark") or {}).get("type") == "rect")
+    med_layer = next(l for l in rule_layers if l["encoding"]["y"]["field"] == "median")
+    assert box_layer["encoding"]["x"]["field"] == "pos_lo"
+    assert box_layer["encoding"]["x2"]["field"] == "pos_hi"
+    assert med_layer["encoding"]["x"]["field"] == "pos_lo"
+    assert med_layer["encoding"]["x2"]["field"] == "pos_hi"
+
+    # Horizontal group labels (labelAngle == 0) and filled circle outliers
+    assert layers[0]["encoding"]["x"]["axis"]["labelAngle"] == 0
+    assert any((l.get("mark") or {}).get("type") == "circle" for l in layers)
+
