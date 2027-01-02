@@ -595,69 +595,17 @@ def build_scatter_plot(
     if len(xc) == 0:
         raise ValueError("scatter plot requires at least one finite observation")
 
-    x_min, x_max = float(xc.min()), float(xc.max())
-    y_min, y_max = float(yc.min()), float(yc.max())
-    x_pad = max((x_max - x_min) * 0.05, 1e-6)
-    y_pad = max((y_max - y_min) * 0.05, 1e-6)
-    x_dom = [x_min - x_pad, x_max + x_pad]
-    y_dom = [y_min - y_pad, y_max + y_pad]
+    line_rows: list[dict[str, Any]] = []
+    ci_rows: list[dict[str, Any]] = []
+    pi_lo_rows: list[dict[str, Any]] = []
+    pi_hi_rows: list[dict[str, Any]] = []
 
-    x_scale = alt.Scale(domain=x_dom, zero=False)
-    y_scale = alt.Scale(domain=y_dom, zero=False)
-    x_enc = alt.X("x:Q", title=x_label, scale=x_scale)
-    y_enc = alt.Y("y:Q", title=y_label, scale=y_scale)
-
-    pt_data: dict[str, Any] = {
-        "_row_id": rc.tolist(),
-        "x": xc.tolist(),
-        "y": yc.tolist(),
-    }
-    tt: list[alt.Tooltip] = [
-        alt.Tooltip("_row_id:Q", title="Row"),
-        alt.Tooltip("x:Q", format=".3f", title=x_label),
-        alt.Tooltip("y:Q", format=".3f", title=y_label),
-    ]
-    if gc is not None:
-        pt_data["group"] = gc
-        tt.insert(1, alt.Tooltip("group:N", title=group_label))
-        col_enc = alt.Color(
-            "group:N",
-            title=group_label,
-            sort=grp_order,
-            legend=alt.Legend(title=group_label),
-        )
-    else:
-        col_enc = None
-
-    pt_df = pl.DataFrame(pt_data)
-    pt_enc: dict[str, Any] = {"x": x_enc, "y": y_enc, "tooltip": tt}
-    if col_enc is not None:
-        pt_enc["color"] = col_enc
-
-    if selectable:
-        sel = alt.selection_point(name="jasp_select", fields=["_row_id"], toggle=True)
-        pt_enc["opacity"] = alt.when(sel).then(alt.value(0.9)).otherwise(alt.value(0.25))
-        pt_enc["size"] = alt.when(sel).then(alt.value(65)).otherwise(alt.value(36))
-        pts = (
-            alt.Chart(pt_df)
-            .mark_circle(stroke="#0f172a", strokeWidth=0.6, clip=True)
-            .encode(**pt_enc)
-            .add_params(sel)
-        )
-    else:
-        pts = alt.Chart(pt_df).mark_circle(size=40, opacity=0.72, clip=True).encode(**pt_enc)
-
-    layers: list[alt.Chart] = []
     if add_regression:
         iter_groups = (
             [(g, np.array([gi == g for gi in gc], dtype=bool)) for g in grp_order]
             if gc is not None
             else [(None, np.ones(len(xc), dtype=bool))]
         )
-        line_rows: list[dict[str, Any]] = []
-        ci_rows: list[dict[str, Any]] = []
-        pi_lo_rows: list[dict[str, Any]] = []
-        pi_hi_rows: list[dict[str, Any]] = []
 
         for g_name, g_mask in iter_groups:
             xg, yg = xc[g_mask], yc[g_mask]
@@ -704,6 +652,69 @@ def build_scatter_plot(
                     pi_lo_rows.append(r_lo)
                     pi_hi_rows.append(r_hi)
 
+    x_min, x_max = float(xc.min()), float(xc.max())
+    y_lo_vals = [float(yc.min())]
+    y_hi_vals = [float(yc.max())]
+    if ci_rows:
+        y_lo_vals.extend(float(r["lo"]) for r in ci_rows if math.isfinite(float(r["lo"])))
+        y_hi_vals.extend(float(r["hi"]) for r in ci_rows if math.isfinite(float(r["hi"])))
+    if pi_lo_rows:
+        y_lo_vals.extend(float(r["y"]) for r in pi_lo_rows if math.isfinite(float(r["y"])))
+    if pi_hi_rows:
+        y_hi_vals.extend(float(r["y"]) for r in pi_hi_rows if math.isfinite(float(r["y"])))
+    y_min, y_max = min(y_lo_vals), max(y_hi_vals)
+    x_pad = max((x_max - x_min) * 0.05, 1e-6)
+    y_pad = max((y_max - y_min) * 0.04, 1e-6)
+    x_dom = [x_min - x_pad, x_max + x_pad]
+    y_dom = [y_min - y_pad, y_max + y_pad]
+
+    x_scale = alt.Scale(domain=x_dom, zero=False, nice=True)
+    y_scale = alt.Scale(domain=y_dom, zero=False, nice=True)
+    x_enc = alt.X("x:Q", title=x_label, scale=x_scale)
+    y_enc = alt.Y("y:Q", title=y_label, scale=y_scale)
+
+    pt_data: dict[str, Any] = {
+        "_row_id": rc.tolist(),
+        "x": xc.tolist(),
+        "y": yc.tolist(),
+    }
+    tt: list[alt.Tooltip] = [
+        alt.Tooltip("_row_id:Q", title="Row"),
+        alt.Tooltip("x:Q", format=".3f", title=x_label),
+        alt.Tooltip("y:Q", format=".3f", title=y_label),
+    ]
+    if gc is not None:
+        pt_data["group"] = gc
+        tt.insert(1, alt.Tooltip("group:N", title=group_label))
+        col_enc = alt.Color(
+            "group:N",
+            title=group_label,
+            sort=grp_order,
+            legend=alt.Legend(title=group_label),
+        )
+    else:
+        col_enc = None
+
+    pt_df = pl.DataFrame(pt_data)
+    pt_enc: dict[str, Any] = {"x": x_enc, "y": y_enc, "tooltip": tt}
+    if col_enc is not None:
+        pt_enc["color"] = col_enc
+
+    if selectable:
+        sel = alt.selection_point(name="jasp_select", fields=["_row_id"], toggle=True)
+        pt_enc["opacity"] = alt.when(sel).then(alt.value(0.9)).otherwise(alt.value(0.25))
+        pt_enc["size"] = alt.when(sel).then(alt.value(65)).otherwise(alt.value(36))
+        pts = (
+            alt.Chart(pt_df)
+            .mark_circle(stroke="#0f172a", strokeWidth=0.6, clip=True)
+            .encode(**pt_enc)
+            .add_params(sel)
+        )
+    else:
+        pts = alt.Chart(pt_df).mark_circle(size=40, opacity=0.72, clip=True).encode(**pt_enc)
+
+    layers: list[alt.Chart] = []
+    if add_regression:
         if ci_rows:
             ci_df = pl.DataFrame(ci_rows)
             ci_enc: dict[str, Any] = {

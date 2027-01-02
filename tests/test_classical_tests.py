@@ -1942,3 +1942,84 @@ def test_wave6_grouped_scatter_marginals_and_boxplot_y_padding(tmp_path: Path) -
     assert y_scale["domain"][0] < 16.5
     assert y_scale["domain"][1] > 42.0
     assert y_scale.get("nice") is True
+
+
+def test_wave7_classical_tests_plot_fixes(tmp_path: Path) -> None:
+    """Wave 7 P1 fixes: paired Mean y-axis, partial residuals matrix, square heatmap, PI y-domain."""
+    import numpy as np
+
+    rng = np.random.default_rng(707)
+    n = 48
+    z = rng.normal(0.0, 1.0, size=n)
+    df = pl.DataFrame(
+        {
+            "pre": rng.normal(50.0, 3.0, size=n),
+            "post": rng.normal(53.0, 3.0, size=n),
+            "x1": 0.9 * z + rng.normal(0.0, 0.8, size=n),
+            "x2": -0.7 * z + rng.normal(0.0, 0.8, size=n),
+            "x3": 0.5 * z + rng.normal(0.0, 0.8, size=n),
+            "z_ctrl": z,
+        }
+    )
+
+    # 1. Paired bar & descriptives plots use 'Mean (95% CI)' y-axis title
+    res_p = jt.run(
+        jct.paired_samples_tests,
+        df,
+        {"pairs": [["pre", "post"]], "student": True, "barPlot": True, "descriptivesPlot": True},
+        tmp_path=tmp_path / "w7_paired",
+    )
+    bar_spec = res_p.plot("plots/bar_pre_post").spec
+    desc_spec = res_p.plot("plots/descriptives_pre_post").spec
+    assert bar_spec["layer"][0]["encoding"]["y"]["title"] == "Mean (95% CI)"
+    assert any(l["encoding"]["y"].get("title") == "Mean (95% CI)" for l in desc_spec["layer"])
+
+    # 2. Partial correlation matrix grid uses residuals + '(Residuals)' labels; heatmap is 1:1 square
+    res_mc = jt.run(
+        jct.multiple_correlations,
+        df,
+        {
+            "variables": ["x1", "x2", "x3"],
+            "partialOutVariables": ["z_ctrl"],
+            "pearson": True,
+            "kendallsTauB": True,
+            "pairwiseDisplay": False,
+            "scatterPlot": True,
+            "scatterPlotDensity": True,
+            "heatmapPlot": True,
+        },
+        tmp_path=tmp_path / "w7_mc_mat",
+    )
+    mat_spec = res_mc.plot("scatterPlot").spec
+    x_titles = [c["layer"][0]["encoding"]["x"]["title"] for c in mat_spec["vconcat"][2]["hconcat"]]
+    assert x_titles == ["x1 (Residuals)", "x2 (Residuals)", "x3 (Residuals)"]
+    hm_spec = res_mc.plot("heatmap_kendall").spec
+    assert hm_spec["width"] == hm_spec["height"]
+
+    # 3. Pairwise scatter with prediction interval pads y-domain beyond upper & lower PI lines
+    res_pi = jt.run(
+        jct.multiple_correlations,
+        df,
+        {
+            "variables": ["x1", "x2"],
+            "pearson": True,
+            "pairwiseDisplay": True,
+            "scatterPlot": True,
+            "scatterPlotStatistic": True,
+            "scatterPlotCi": True,
+            "scatterPlotPredictionInterval": True,
+            "scatterPlotPredictionIntervalLevel": 0.9,
+        },
+        tmp_path=tmp_path / "w7_mc_pi",
+    )
+    pi_spec = res_pi.plot("scatterPlot").spec
+    main_layers = pi_spec["vconcat"][1]["layer"]
+    y_sc = main_layers[0]["encoding"]["y"]["scale"]
+    assert y_sc.get("nice") is True
+    # Upper PI line (dashed strokeDash) max y must stay strictly inside y_sc domain
+    dashed_layers = [l for l in main_layers if l.get("mark", {}).get("strokeDash")]
+    assert len(dashed_layers) == 2
+    pi_ys = [r["y"] for l in dashed_layers for r in pi_spec["datasets"][l["data"]["name"]]]
+    assert y_sc["domain"][0] < min(pi_ys)
+    assert y_sc["domain"][1] > max(pi_ys)
+

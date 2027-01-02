@@ -1536,9 +1536,24 @@ def multiple_correlations(
                     r_ij = pairs[f"{i}:{j}"]["methods"][m_first]["r"]
                     smat[i, j] = r_ij
                     smat[j, i] = r_ij
+            grid_cols = [core["cols"][v] for v in vars_list]
+            grid_lbls = list(disp_vars)
+            if has_partial:
+                raw_m = core["raw_cols"]
+                if raw_m and len(raw_m[vars_list[0]]) >= 3:
+                    ok_all = np.ones(len(raw_m[vars_list[0]]), dtype=bool)
+                    for c in all_cols:
+                        ok_all &= np.isfinite(raw_m[c])
+                    if int(np.sum(ok_all)) >= 3:
+                        z_mat = np.column_stack([raw_m[c][ok_all] for c in p_vars])
+                        grid_cols = [
+                            residualize_pair(raw_m[v][ok_all], raw_m[v][ok_all], z_mat)[0]
+                            for v in vars_list
+                        ]
+                        grid_lbls = [f"{lbl} (Residuals)" for lbl in disp_vars]
             grid_sp = jg.correlation_matrix_grid(
-                [core["cols"][v] for v in vars_list],
-                disp_vars,
+                grid_cols,
+                grid_lbls,
                 show_density=opts.scatter_plot_density,
                 stat_mat=smat,
                 stat_prefix=r_sym[m_first],
@@ -1547,8 +1562,8 @@ def multiple_correlations(
                 report.plot("scatterPlot", "Correlation Matrix Plot", grid_sp, width=max(pw_w, 480), height=440)
 
     if opts.heatmap_plot:
-        pw_w = max(opts.plot_width, 320)
-        pw_h = max(opts.plot_height, 300)
+        side = max(min(opts.plot_width, opts.plot_height), 360)
+        side = min(560, max(side, p_len * 55))
         for m in methods:
             cmat = np.eye(p_len, dtype=np.float64)
             for i in range(p_len - 1):
@@ -1567,9 +1582,9 @@ def multiple_correlations(
                 color_scheme="redblue",
                 domain=(-1.0, 1.0),
                 domain_mid=0.0,
-                width=pw_w,
-                height=pw_h,
+                width=side,
+                height=side,
             )
-            report.plot(f"heatmap_{m}", f"Heatmap: {r_title[m]}", hm, width=pw_w, height=pw_h)
+            report.plot(f"heatmap_{m}", f"Heatmap: {r_title[m]}", hm, width=side + 120, height=side + 60)
 
     return report
