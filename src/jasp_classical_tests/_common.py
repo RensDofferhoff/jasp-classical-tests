@@ -465,11 +465,15 @@ def build_boxplot(
 
     box_df = pl.DataFrame(box_rows)
     x_enc = alt.X("group:N", title=group_label, sort=unique_groups)
-    y_scale = alt.Scale(zero=False)
+    y_min = float(val_arr.min())
+    y_max = float(val_arr.max())
+    y_span = y_max - y_min
+    y_pad = max(y_span * 0.06, 1e-6) if y_span > 0.0 else max(abs(y_max) * 0.05, 1.0)
+    y_scale = alt.Scale(domain=[y_min - y_pad, y_max + y_pad], zero=False, nice=True)
 
     whiskers = (
         alt.Chart(box_df)
-        .mark_rule(strokeWidth=1.5)
+        .mark_rule(strokeWidth=1.5, clip=True)
         .encode(
             x=x_enc,
             y=alt.Y("w_lo:Q", title=value_label, scale=y_scale),
@@ -478,7 +482,7 @@ def build_boxplot(
     )
     boxes = (
         alt.Chart(box_df)
-        .mark_bar(width={"band": 0.45}, opacity=0.72, strokeWidth=1.2)
+        .mark_bar(width={"band": 0.45}, opacity=0.72, strokeWidth=1.2, clip=True)
         .encode(
             x=x_enc,
             y=alt.Y("q1:Q", title=value_label, scale=y_scale),
@@ -495,7 +499,7 @@ def build_boxplot(
     )
     meds = (
         alt.Chart(box_df)
-        .mark_tick(thickness=2.2, size=24, orient="horizontal")
+        .mark_tick(thickness=2.2, size=24, orient="horizontal", clip=True)
         .encode(
             x=x_enc,
             y=alt.Y("median:Q", title=value_label, scale=y_scale),
@@ -514,7 +518,7 @@ def build_boxplot(
             sel = alt.selection_point(name="jasp_select", fields=["_row_id"], toggle=True)
             pts = (
                 alt.Chart(out_df)
-                .mark_point(shape="cross", strokeWidth=1.6)
+                .mark_point(shape="cross", strokeWidth=1.6, clip=True)
                 .encode(
                     x=x_enc,
                     y=alt.Y("value:Q", title=value_label, scale=y_scale),
@@ -527,7 +531,7 @@ def build_boxplot(
         else:
             pts = (
                 alt.Chart(out_df)
-                .mark_point(shape="cross", size=55, strokeWidth=1.5, opacity=0.8)
+                .mark_point(shape="cross", size=55, strokeWidth=1.5, opacity=0.8, clip=True)
                 .encode(x=x_enc, y=alt.Y("value:Q", title=value_label, scale=y_scale), tooltip=tt)
             )
         layers.append(pts)
@@ -636,12 +640,12 @@ def build_scatter_plot(
         pt_enc["size"] = alt.when(sel).then(alt.value(65)).otherwise(alt.value(36))
         pts = (
             alt.Chart(pt_df)
-            .mark_circle(stroke="#0f172a", strokeWidth=0.6)
+            .mark_circle(stroke="#0f172a", strokeWidth=0.6, clip=True)
             .encode(**pt_enc)
             .add_params(sel)
         )
     else:
-        pts = alt.Chart(pt_df).mark_circle(size=40, opacity=0.72).encode(**pt_enc)
+        pts = alt.Chart(pt_df).mark_circle(size=40, opacity=0.72, clip=True).encode(**pt_enc)
 
     layers: list[alt.Chart] = []
     if add_regression:
@@ -709,7 +713,7 @@ def build_scatter_plot(
             }
             if col_enc is not None:
                 ci_enc["color"] = col_enc
-            layers.append(alt.Chart(ci_df).mark_area(opacity=0.22).encode(**ci_enc))
+            layers.append(alt.Chart(ci_df).mark_area(opacity=0.22, clip=True).encode(**ci_enc))
 
         if pi_lo_rows:
             for pi_rows in (pi_lo_rows, pi_hi_rows):
@@ -719,7 +723,7 @@ def build_scatter_plot(
                     pi_enc["color"] = col_enc
                 layers.append(
                     alt.Chart(pi_df)
-                    .mark_line(strokeDash=[4, 4], strokeWidth=1.4, opacity=0.7)
+                    .mark_line(strokeDash=[4, 4], strokeWidth=1.4, opacity=0.7, clip=True)
                     .encode(**pi_enc)
                 )
 
@@ -728,7 +732,7 @@ def build_scatter_plot(
             line_enc: dict[str, Any] = {"x": x_enc, "y": y_enc}
             if col_enc is not None:
                 line_enc["color"] = col_enc
-            layers.append(alt.Chart(line_df).mark_line(strokeWidth=2.0).encode(**line_enc))
+            layers.append(alt.Chart(line_df).mark_line(strokeWidth=2.0, clip=True).encode(**line_enc))
 
     layers.append(pts)
     main_chart = alt.layer(*layers)
@@ -758,44 +762,44 @@ def build_scatter_plot(
                     right_rows.append({"y": yv, "d": dv, "group": g_name})
             top_df = pl.DataFrame(top_rows)
             right_df = pl.DataFrame(right_rows)
-            c_no_leg = alt.Color("group:N", sort=grp_order, legend=None)
+            assert col_enc is not None
             top_area = (
                 alt.Chart(top_df)
-                .mark_area(opacity=0.35)
+                .mark_area(opacity=0.35, clip=True)
                 .encode(
                     x=alt.X("x:Q", axis=None, scale=x_scale),
-                    y=alt.Y("d:Q", axis=None),
-                    color=c_no_leg,
+                    y=alt.Y("d:Q", axis=None, stack=None),
+                    color=col_enc,
                 )
             )
             top_line = (
                 alt.Chart(top_df)
-                .mark_line(strokeWidth=1.5)
+                .mark_line(strokeWidth=1.5, clip=True)
                 .encode(
                     x=alt.X("x:Q", axis=None, scale=x_scale),
                     y=alt.Y("d:Q", axis=None),
-                    color=c_no_leg,
+                    color=col_enc,
                 )
             )
             top_chart = alt.layer(top_area, top_line).properties(width=int(width), height=marg_h)
 
             right_area = (
                 alt.Chart(right_df)
-                .mark_area(orient="horizontal", opacity=0.35)
+                .mark_area(orient="horizontal", opacity=0.35, clip=True)
                 .encode(
                     y=alt.Y("y:Q", axis=None, scale=y_scale),
-                    x=alt.X("d:Q", axis=None),
-                    color=c_no_leg,
+                    x=alt.X("d:Q", axis=None, stack=None),
+                    color=col_enc,
                 )
             )
             right_line = (
                 alt.Chart(right_df)
-                .mark_line(strokeWidth=1.5)
+                .mark_line(strokeWidth=1.5, clip=True)
                 .encode(
                     y=alt.Y("y:Q", axis=None, scale=y_scale),
                     x=alt.X("d:Q", axis=None),
                     order="y:Q",
-                    color=c_no_leg,
+                    color=col_enc,
                 )
             )
             right_chart = alt.layer(right_area, right_line).properties(
@@ -809,10 +813,10 @@ def build_scatter_plot(
             top_chart = (
                 alt.layer(
                     alt.Chart(top_df)
-                    .mark_area(opacity=0.35)
+                    .mark_area(opacity=0.35, clip=True)
                     .encode(x=alt.X("x:Q", axis=None, scale=x_scale), y=alt.Y("d:Q", axis=None)),
                     alt.Chart(top_df)
-                    .mark_line(strokeWidth=1.5)
+                    .mark_line(strokeWidth=1.5, clip=True)
                     .encode(x=alt.X("x:Q", axis=None, scale=x_scale), y=alt.Y("d:Q", axis=None)),
                 )
                 .properties(width=int(width), height=marg_h)
@@ -820,10 +824,10 @@ def build_scatter_plot(
             right_chart = (
                 alt.layer(
                     alt.Chart(right_df)
-                    .mark_area(orient="horizontal", opacity=0.35)
+                    .mark_area(orient="horizontal", opacity=0.35, clip=True)
                     .encode(y=alt.Y("y:Q", axis=None, scale=y_scale), x=alt.X("d:Q", axis=None)),
                     alt.Chart(right_df)
-                    .mark_line(strokeWidth=1.5)
+                    .mark_line(strokeWidth=1.5, clip=True)
                     .encode(
                         y=alt.Y("y:Q", axis=None, scale=y_scale),
                         x=alt.X("d:Q", axis=None),
@@ -834,21 +838,15 @@ def build_scatter_plot(
             )
 
         if gc is not None:
-            body = (
-                alt.hconcat(main_chart, right_chart, spacing=6)
-                .resolve_scale(y="shared", color="shared")
-                .resolve_legend(color="independent")
-            )
+            body = alt.hconcat(main_chart, right_chart, spacing=4)
             out_chart = (
-                alt.vconcat(top_chart, body, spacing=6)
-                .resolve_scale(x="independent", y="independent", color="shared")
-                .resolve_legend(color="independent")
+                alt.vconcat(top_chart, body, spacing=4)
+                .resolve_scale(color="shared")
+                .resolve_legend(color="shared")
             )
         else:
-            body = alt.hconcat(main_chart, right_chart, spacing=6).resolve_scale(y="shared")
-            out_chart = alt.vconcat(top_chart, body, spacing=6).resolve_scale(
-                x="independent", y="independent"
-            )
+            body = alt.hconcat(main_chart, right_chart, spacing=4)
+            out_chart = alt.vconcat(top_chart, body, spacing=4)
 
     if stat_text:
         hdr = (

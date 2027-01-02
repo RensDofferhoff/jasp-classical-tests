@@ -1861,3 +1861,84 @@ def test_paired_and_one_sample_wilcoxon_drops_exact_zeros_with_ties(tmp_path: Pa
     os_row = res_os.table("ttest_main").rows[0]
     for k in ("stat", "p", "location", "ci_hi", "effect_size", "se_effect", "es_ci_hi"):
         assert math.isclose(os_row[k], w_row[k], rel_tol=1e-12), f"One-sample mismatch on {k}"
+
+
+def test_wave6_grouped_scatter_marginals_and_boxplot_y_padding(tmp_path: Path) -> None:
+    """Wave 6 regressions: unstacked grouped marginal densities, outer legend, padded boxplot y-domain."""
+    import numpy as np
+
+    rng = np.random.default_rng(42)
+    n_g = 24
+    grp_enum = pl.Enum(["Zebra", "Alpha"])
+    df_cor = pl.DataFrame(
+        {
+            "Response (ms)": np.concatenate(
+                [rng.normal(250, 25, n_g), rng.normal(230, 30, n_g)]
+            ),
+            "Covariate #1 [α/β]": np.concatenate(
+                [rng.normal(5.0, 0.8, n_g), rng.normal(4.8, 0.9, n_g)]
+            ),
+            "Group (Z→A)": pl.Series(
+                ["Zebra"] * n_g + ["Alpha"] * n_g, dtype=grp_enum
+            ),
+        }
+    )
+    res_cor = jt.run(
+        jct.two_correlations,
+        df_cor,
+        {
+            "samples": "independent",
+            "independentVariable1": "Response (ms)",
+            "independentVariable2": "Covariate #1 [α/β]",
+            "groupingVariable": "Group (Z→A)",
+            "scatterPlot": True,
+            "scatterPlotDensity": True,
+            "scatterPlotRegressionLine": True,
+            "scatterPlotRegressionLineCi": True,
+        },
+        tmp_path=tmp_path / "wave6_corr2",
+    )
+    jt.assert_no_leaked_tokens(res_cor.document, check_ids=True)
+    spec = res_cor.plot("scatterPlots/scatterPlot1").spec
+    assert "vconcat" in spec and len(spec["vconcat"]) == 2
+    top_view, body_view = spec["vconcat"]
+    right_view = body_view["hconcat"][1]
+
+    # Top and right marginal density mark_area must disable stacking (`stack: null`)
+    top_area = next(l for l in top_view["layer"] if l["mark"]["type"] == "area")
+    right_area = next(l for l in right_view["layer"] if l["mark"]["type"] == "area")
+    assert "stack" in top_area["encoding"]["y"] and top_area["encoding"]["y"]["stack"] is None
+    assert "stack" in right_area["encoding"]["x"] and right_area["encoding"]["x"]["stack"] is None
+    assert top_area["encoding"]["color"]["sort"] == ["Zebra", "Alpha"]
+
+    # Shared color legend hoisted to outer vconcat (not wedged inside hconcat)
+    assert spec["resolve"]["legend"]["color"] == "shared"
+    assert spec["resolve"]["scale"]["color"] == "shared"
+    assert body_view.get("resolve", {}).get("legend", {}).get("color") != "independent"
+
+    # Boxplot y-domain must pad beyond top outlier (e.g. y=42) so outlier marker is unclipped
+    df_box = pl.DataFrame(
+        {
+            "skew_y": [16.5, 17.0, 17.5, 18.0, 18.5, 19.0, 26.5]
+            + [21.5, 22.5, 24.0, 26.0, 28.0, 32.0, 42.0],
+            "arm": pl.Series(["Tight"] * 7 + ["Wide"] * 7, dtype=pl.Enum(["Tight", "Wide"])),
+        }
+    )
+    res_box = jt.run(
+        jct.multiple_variances,
+        df_box,
+        {
+            "inputType": "rawData",
+            "dependent": ["skew_y"],
+            "factor": "arm",
+            "leveneTest": True,
+            "boxPlot": True,
+        },
+        tmp_path=tmp_path / "wave6_box",
+    )
+    box_spec = res_box.plot("summaryPlots/boxPlot_skew_y").spec
+    y_scale = box_spec["layer"][0]["encoding"]["y"]["scale"]
+    assert "domain" in y_scale
+    assert y_scale["domain"][0] < 16.5
+    assert y_scale["domain"][1] > 42.0
+    assert y_scale.get("nice") is True
